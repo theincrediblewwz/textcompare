@@ -1,0 +1,256 @@
+import { cp, lstat, mkdir, mkdtemp, open, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { basename, extname, join } from 'node:path';
+
+export class RequestError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+export const SERIES_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const VERSION_NAME = /^v\d{6}$/;
+const EDITION_META = '.textcompare';
+const VERSION_KEY = (number) => `v${String(number).padStart(6, '0')}`;
+export const readJSON = async (path) => JSON.parse(await readFile(path, 'utf8'));
+export const writeJSON = (path, value) => writeFile(path, JSON.stringify(value), { mode: 0o600 });
+
+async function statIfPresent(path) {
+  try {
+    return await lstat(path);
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+function safeName(value, fallback) {
+  const cleaned = value.normalize('NFC').replace(/[<>:"/\\|?*\x00-\x1f\x7f]/g, '-')
+    .trim().replace(/^\.+|[. ]+$/g, '');
+  let name = '';
+  for (const character of cleaned) {
+    if (Buffer.byteLength(name) + Buffer.byteLength(character) > 165) break;
+    name += character;
+  }
+  return name.trim() || fallback;
+}
+
+function insideFolder(directory, filename) {
+  if (typeof filename !== 'string' || !filename || basename(filename) !== filename || /^\.{1,2}$/.test(filename)) {
+    throw new RequestError(409, '文件夹中的版本记录无效。');
+  }
+  return join(directory, filename);
+}
+
+async function directories(path, predicate) {
+  return (await readdir(path, { withFileTypes: true }))
+    .filter((entry) => entry.isDirectory() && predicate(entry.name))
+    .map((entry) => entry.name).sort();
+}
+
+function versionsPath(directory) {
+  return join(directory, EDITION_META, 'versions');
+}
+
+export async function findSeries(root) {
+  const folders = await directories(root, (name) => !name.startsWith('.'));
+  const items = await Promise.all(folders.map(async (folder) => {
+    const directory = join(root, folder);
+    try {
+      const stored = await readJSON(join(directory, EDITION_META, 'series.json'));
+      return typeof stored?.title === 'string' && SERIES_ID.test(stored.id) ? { ...stored, directory } : null;
+    } catch (error) {
+      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null;
+      throw error;
+    }
+  }));
+  const series = items.filter(Boolean);
+  if (new Set(series.map((entry) => entry.id)).size !== series.length) {
+    throw new RequestError(409, '这个数据文件夹里有同一系列的多份副本。请选择只包含一份副本的位置。');
+  }
+  return series;
+}
+
+export async function readVersions(directory) {
+  const versions = versionsPath(directory);
+  const entries = await directories(versions, (name) => VERSION_NAME.test(name));
+  return Promise.all(entries.map((entry) => readJSON(join(versions, entry, 'version.json'))));
+}
+
+export async function snapshot(directory, version) {
+  const entry = join(versionsPath(directory), VERSION_KEY(version.number));
+  const source = await readFile(insideFolder(join(directory, 'Versions'), version.sourceFile), 'utf8');
+  if (version.number === 1) return { version, source, report: null, markdown: null };
+  const [report, markdown] = await Promise.all([
+    readJSON(join(entry, 'report.json')),
+    readFile(insideFolder(join(directory, 'Changes'), version.changeFile), 'utf8'),
+  ]);
+  return { version, source, report, markdown };
+}
+
+export async function readSource(directory, version) {
+  return readFile(insideFolder(join(directory, 'Versions'), version.sourceFile), 'utf8');
+}
+
+export async function readChanges(directory, version) {
+  return readFile(insideFolder(join(directory, 'Changes'), version.changeFile), 'utf8');
+}
+
+export async function readReport(directory, version) {
+  return readJSON(join(versionsPath(directory), VERSION_KEY(version.number), 'report.json'));
+}
+
+export async function writeUniqueFile(directory, requested, content) {
+  const suffix = extname(requested);
+  const stem = safeName(basename(requested, suffix), '文档');
+  const bytes = Buffer.isBuffer(content) ? content : Buffer.from(content);
+  for (let index = 1; ; index++) {
+    const name = `${stem}${index === 1 ? '' : ` (${index})`}${suffix}`;
+    const path = join(directory, name);
+    let file;
+    try {
+      file = await open(path, 'wx', 0o600);
+    } catch (error) {
+      if (error.code !== 'EEXIST' && error.code !== 'EISDIR') throw error;
+      if ((await statIfPresent(path))?.isFile() && (await readFile(path)).equals(bytes)) return { name, path, created: false };
+      continue;
+    }
+    try {
+      await file.writeFile(bytes);
+      await file.close();
+    } catch (error) {
+      await file.close().catch(() => {});
+      await rm(path, { force: true });
+      throw error;
+    }
+    return { name, path, created: true };
+  }
+}
+
+export async function commitSnapshot(directory, entry) {
+  const { version, source, report, markdown } = entry;
+  const key = VERSION_KEY(version.number);
+  const ledger = versionsPath(directory);
+  const stage = await mkdtemp(join(ledger, '.new-'));
+  const assets = [];
+  let committed = false;
+  try {
+    const original = await writeUniqueFile(join(directory, 'Versions'), `${key}-${version.fileName}`, source);
+    assets.push(original);
+    const next = { ...version, sourceFile: original.name };
+    if (report) {
+      const changes = await writeUniqueFile(join(directory, 'Changes'), `v${version.number - 1}-to-v${version.number}.md`, markdown);
+      assets.push(changes);
+      next.changeFile = changes.name;
+      await writeJSON(join(stage, 'report.json'), report);
+    }
+    await writeJSON(join(stage, 'version.json'), next);
+    await rename(stage, join(ledger, key));
+    committed = true;
+  } finally {
+    // A version is visible to readers only after its manifest has been published.
+    if (!committed) await Promise.allSettled(assets.filter((item) => item.created).map((item) => rm(item.path, { force: true })));
+    await rm(stage, { recursive: true, force: true });
+  }
+}
+
+async function publishSeries(root, stage, title) {
+  const name = safeName(title, '文档系列');
+  for (let index = 1; ; index++) {
+    const destination = join(root, index === 1 ? name : `${name} (${index})`);
+    if (await statIfPresent(destination)) continue;
+    try {
+      await rename(stage, destination);
+      return destination;
+    } catch (error) {
+      if (!['EEXIST', 'ENOTEMPTY'].includes(error.code)) throw error;
+    }
+  }
+}
+
+export async function createSeriesFolder(root, series, fill) {
+  const reserved = await mkdtemp(join(root, '.textcompare-new-'));
+  try {
+    await mkdir(versionsPath(reserved), { recursive: true, mode: 0o700 });
+    for (const folder of ['Versions', 'Changes', 'Export']) {
+      await mkdir(join(reserved, folder), { mode: 0o700 });
+    }
+    await writeJSON(join(reserved, EDITION_META, 'series.json'), series);
+    await fill(reserved);
+    return await publishSeries(root, reserved, series.title);
+  } finally {
+    await rm(reserved, { recursive: true, force: true });
+  }
+}
+
+export async function importLegacyLibrary(legacy, root) {
+  if (!(await statIfPresent(legacy))?.isDirectory()) return;
+  const imported = new Set((await findSeries(root)).map((series) => series.id));
+  for (const id of await directories(legacy, (name) => SERIES_ID.test(name))) {
+    if (imported.has(id)) continue;
+    const directory = join(legacy, id);
+    const series = await readJSON(join(directory, 'series.json'));
+    const versions = join(directory, 'versions');
+    await createSeriesFolder(root, series, async (destination) => {
+      for (const name of await directories(versions, (entry) => VERSION_NAME.test(entry))) {
+        const dir = join(versions, name);
+        const version = await readJSON(join(dir, 'version.json'));
+        const source = await readFile(join(dir, 'document.md'), 'utf8');
+        const report = version.number > 1 ? await readJSON(join(dir, 'report.json')) : null;
+        const markdown = report ? await readFile(join(dir, 'changes.md'), 'utf8') : null;
+        await commitSnapshot(destination, { version, source, report, markdown });
+      }
+    });
+  }
+}
+
+async function verifyOverlap(source, target) {
+  for (let index = 0; index < Math.min(source.versions.length, target.versions.length); index++) {
+    const first = source.versions[index];
+    const second = target.versions[index];
+    const [a, b] = await Promise.all([snapshot(source.directory, first), snapshot(target.directory, second)]);
+    if (first.number !== second.number || first.fileName !== second.fileName
+        || first.createdAt !== second.createdAt || first.title !== second.title
+        || a.source !== b.source || a.markdown !== b.markdown) {
+      throw new RequestError(409, `「${source.title}」在两个数据位置有不同内容。请选择另一个文件夹。`);
+    }
+  }
+}
+
+async function copySeries(root, entry) {
+  const stage = await mkdtemp(join(root, '.textcompare-copy-'));
+  try {
+    const copy = join(stage, 'copy');
+    await cp(entry.directory, copy, { recursive: true, force: false, errorOnExist: true, verbatimSymlinks: true });
+    await publishSeries(root, copy, basename(entry.directory));
+  } finally {
+    await rm(stage, { recursive: true, force: true });
+  }
+}
+
+export async function copyLibrary(sources, destination) {
+  const byId = new Map((await findSeries(destination)).map((entry) => [entry.id, entry]));
+  const merges = new Map();
+  for (const entry of sources) {
+    const target = byId.get(entry.id);
+    if (!target) continue;
+    const [sourceVersions, targetVersions] = await Promise.all([readVersions(entry.directory), readVersions(target.directory)]);
+    await verifyOverlap({ ...entry, versions: sourceVersions }, { ...target, versions: targetVersions });
+    merges.set(entry.id, { target, remaining: sourceVersions.slice(targetVersions.length) });
+  }
+  for (const entry of sources) {
+    const merge = merges.get(entry.id);
+    if (!merge) {
+      await copySeries(destination, entry);
+      continue;
+    }
+    for (const version of merge.remaining) {
+      await commitSnapshot(merge.target.directory, await snapshot(entry.directory, version));
+    }
+    const oldExports = join(entry.directory, 'Export');
+    const newExports = join(merge.target.directory, 'Export');
+    for (const file of await readdir(oldExports, { withFileTypes: true })) {
+      if (file.isFile()) await writeUniqueFile(newExports, file.name, await readFile(join(oldExports, file.name)));
+    }
+  }
+}

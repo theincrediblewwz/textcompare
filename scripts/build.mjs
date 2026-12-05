@@ -1,0 +1,50 @@
+import { copyFile, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import { basename, resolve } from 'node:path';
+import { build } from 'esbuild';
+
+const root = fileURLToPath(new URL('../', import.meta.url));
+const web = resolve(root, 'build/web');
+const assets = resolve(web, 'assets');
+const katex = resolve(root, 'node_modules/katex/dist');
+await mkdir(assets, { recursive: true });
+
+const iconNames = [
+  'arrow-left', 'arrow-right', 'chevron-left', 'clock-history', 'download',
+  'file-earmark-arrow-up', 'file-earmark-text', 'files', 'folder2-open', 'plus-lg',
+];
+const sourceIcon = (name) => resolve(root, 'node_modules/bootstrap-icons/icons', `${name}.svg`);
+const brand = (await readFile(sourceIcon('files'), 'utf8')).replace('currentColor', '#114de9');
+const styleSources = ['prosemirror-view/style/prosemirror.css', 'prosemirror-menu/style/menu.css',
+  'prosemirror-example-setup/style/style.css', 'katex/dist/katex.min.css']
+  .map((name) => resolve(root, 'node_modules', name));
+styleSources.push(resolve(root, 'client/styles.css'));
+const styles = await Promise.all(styleSources.map((path) => readFile(path, 'utf8')));
+const fontNames = (await readdir(resolve(katex, 'fonts'))).filter((name) => name.endsWith('.woff2'));
+await mkdir(resolve(assets, 'fonts'), { recursive: true });
+
+const [bundle] = await Promise.all([
+  build({
+    absWorkingDir: root,
+    entryPoints: {
+      app: 'client/app.mjs', 'compare-worker': 'client/compare-worker.mjs',
+      'preview-worker': 'client/preview-worker.mjs',
+    },
+    bundle: true,
+    format: 'esm',
+    splitting: true,
+    chunkNames: 'chunk-[hash]',
+    metafile: true,
+    target: ['chrome112', 'safari17'],
+    outdir: assets,
+    legalComments: 'inline',
+  }),
+  copyFile(resolve(root, 'client/index.html'), resolve(web, 'index.html')),
+  writeFile(resolve(assets, 'styles.css'), styles.join('\n')),
+  writeFile(resolve(assets, 'brand.svg'), brand),
+  ...iconNames.map((name) => copyFile(sourceIcon(name), resolve(assets, `${name}.svg`))),
+  ...fontNames.map((name) => copyFile(resolve(katex, 'fonts', name), resolve(assets, 'fonts', name))),
+]);
+const emitted = new Set(Object.keys(bundle.metafile.outputs).map((path) => basename(path)));
+const staleChunks = (await readdir(assets)).filter((entry) => /^chunk-[a-zA-Z0-9_-]+\.js$/.test(entry) && !emitted.has(entry));
+await Promise.all(staleChunks.map((entry) => rm(resolve(assets, entry))));

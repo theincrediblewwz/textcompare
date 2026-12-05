@@ -1,0 +1,151 @@
+import { once } from 'node:events';
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { compareDocuments, reportMarkdown } from '../shared/comparison.mjs';
+import { startService } from '../server/service.mjs';
+import { createHistoryStore } from '../server/history.mjs';
+
+const first = { name: '写作手册-v1.md', text: '# 写作手册\n\n## 发布前检查\n- 检查附件。\n- 记录变更。\n' };
+const second = { name: '写作手册-v2.md', text: '# 写作手册\n\n## 发布前检查\n- 检查链接。\n- 记录变更。\n- 核对版本号。\n' };
+const third = { name: '写作手册-v3.md', text: second.text + '- 核对日期。\n' };
+
+test('a line inserted on the right does not change the old file’s displayed line numbers', () => {
+  const { rows, report } = compareDocuments(first, second);
+  assert.equal(report.addedCount, 2);
+  assert.equal(report.removedCount, 1);
+  assert.equal(rows[5].older, null);
+  assert.equal(rows[5].newer.number, 6);
+  assert.deepEqual(report.sections.map((section) => section.heading), ['发布前检查']);
+  assert.match(reportMarkdown(report), /- 检查链接。/);
+  assert.match(reportMarkdown(report), /- 检查附件。/);
+});
+
+test('line endings and literal Markdown remain readable in exports', () => {
+  const older = { name: 'a.md', text: '# A\r\n\r\n```js\r\n' };
+  const newer = { name: 'b.md', text: '# A\n\n```text' };
+  const { report } = compareDocuments(older, newer);
+  assert.equal(report.removedCount, 1);
+  assert.equal(report.addedCount, 1);
+  assert.equal(report.finalNewline, false);
+  assert.match(reportMarkdown(report), /````text\n```text\n````/);
+});
+
+test('reports survive service restart and a concurrent append cannot change the comparison base', async (t) => {
+  const dataDirectory = await mkdtemp(join(tmpdir(), 'textcompare-test-'));
+  let service = await startService({ port: 0, dataDirectory });
+  t.after(async () => {
+    if (service.server.listening) {
+      service.server.close();
+      await once(service.server, 'close');
+    }
+    await rm(dataDirectory, { recursive: true, force: true });
+  });
+  const request = (path, body) => fetch(new URL(path, service.url), body ? {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  } : {});
+  const create = await request('api/series', { first, second, title: '写作手册' });
+  assert.equal(create.status, 201);
+  const { id, number } = await create.json();
+  assert.equal(number, 2);
+  const seriesPath = `api/series/${id}`;
+  const append = () => request(`${seriesPath}/versions`, { document: third, baseVersion: 2 });
+  const both = await Promise.all([append(), append()]);
+  assert.deepEqual(both.map((response) => response.status).sort(), [201, 409]);
+  await Promise.all(both.map((response) => response.json()));
+  service.server.close();
+  await once(service.server, 'close');
+  service = await startService({ port: 0, dataDirectory });
+
+  const series = await (await request(seriesPath)).json();
+  assert.equal(series.versions.length, 3);
+  const response = await request(`${seriesPath}/versions/3/report.md`);
+  const markdown = await response.text();
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get('content-disposition'), /attachment;.*v2-to-v3\.md/);
+  assert.match(markdown, /v2 → v3/);
+  assert.match(markdown, /核对日期。/);
+  assert.doesNotMatch(markdown, /核对版本号。/);
+  assert.equal(markdown, await readFile(join(series.directory, 'Changes', 'v2-to-v3.md'), 'utf8'));
+  assert.deepEqual(await readdir(join(series.directory, 'Export')), []);
+  for (let index = 0; index < 2; index++) {
+    const exported = await (await request(`${seriesPath}/versions/3/export`, {})).json();
+    assert.equal(exported.markdown, markdown);
+    assert.equal(await readFile(exported.path, 'utf8'), markdown);
+  }
+  assert.deepEqual(await readdir(join(series.directory, 'Export')), ['写作手册-v2-to-v3.md']);
+  const sources = await (await request(`${seriesPath}/versions/3/sources`)).json();
+  assert.deepEqual(sources, { older: second, newer: third });
+});
+
+test('changing the storage folder copies named series and can resume when switching back', async (t) => {
+  const data = await mkdtemp(join(tmpdir(), 'textcompare-storage-'));
+  t.after(() => rm(data, { recursive: true, force: true }));
+  const store = createHistoryStore(data);
+  const original = (await store.storage()).directory;
+  const { id, directory } = await store.create({ first, second, title: '论文' });
+  assert.equal(directory, join(original, '论文'));
+  assert.equal(await readFile(join(directory, 'Versions', 'v000001-写作手册-v1.md'), 'utf8'), first.text);
+  assert.equal(await readFile(join(directory, 'Versions', 'v000002-写作手册-v2.md'), 'utf8'), second.text);
+  const firstExport = await store.exportVersion(id, 2);
+
+  const selected = join(data, '选定的数据');
+  await mkdir(join(selected, '论文'), { recursive: true });
+  await writeFile(join(selected, '论文', '保留.txt'), '已有文件');
+  const settings = await store.changeDirectory(selected);
+  const copied = await store.getSeries(id);
+  assert.equal(settings.directory, await realpath(selected));
+  assert.equal(copied.directory, join(settings.directory, '论文 (2)'));
+  assert.equal(await readFile(join(selected, '论文', '保留.txt'), 'utf8'), '已有文件');
+  assert.equal(await readFile(join(copied.directory, 'Export', firstExport.filename), 'utf8'), firstExport.markdown);
+  await store.append(id, { document: third, baseVersion: 2 });
+  await store.exportVersion(id, 3);
+  assert.deepEqual(await readSourceNames(directory), ['v000001-写作手册-v1.md', 'v000002-写作手册-v2.md']);
+
+  const reopened = createHistoryStore(data);
+  assert.equal((await reopened.storage()).directory, settings.directory);
+  await reopened.changeDirectory(original);
+  const merged = await reopened.getSeries(id);
+  assert.equal(merged.directory, directory);
+  assert.equal(merged.versions.length, 3);
+  assert.equal(await readFile(join(directory, 'Versions', 'v000003-写作手册-v3.md'), 'utf8'), third.text);
+  assert.equal(await readFile(join(directory, 'Changes', 'v2-to-v3.md'), 'utf8'), await reopened.markdown(id, 3));
+  assert.equal((await readdir(join(directory, 'Export'))).length, 2);
+  await assert.rejects(reopened.changeDirectory(join(directory, '嵌套')), { status: 400 });
+  assert.equal((await reopened.storage()).directory, original);
+});
+
+function readSourceNames(series) {
+  return readdir(join(series, 'Versions')).then((files) => files.sort());
+}
+
+test('the previous UUID library is adopted with identical revisions and reports', async (t) => {
+  const data = await mkdtemp(join(tmpdir(), 'textcompare-legacy-'));
+  t.after(() => rm(data, { recursive: true, force: true }));
+  const id = 'cafef00d-8080-4000-9000-123456789abc';
+  const oldSeries = join(data, 'series', id);
+  const createdAt = '2026-12-05T14:00:00.000Z';
+  const previousReport = { ...compareDocuments(first, second).report, title: '原有论文', version: 2, createdAt };
+  for (const [index, document] of [first, second].entries()) {
+    const revision = join(oldSeries, 'versions', `v00000${index + 1}`);
+    await mkdir(revision, { recursive: true });
+    await writeFile(join(revision, 'version.json'), JSON.stringify({
+      number: index + 1, fileName: document.name, title: index ? '之前的标题' : '初始版本', createdAt,
+    }));
+    await writeFile(join(revision, 'document.md'), document.text);
+    if (index) {
+      await writeFile(join(revision, 'report.json'), JSON.stringify(previousReport));
+      await writeFile(join(revision, 'changes.md'), reportMarkdown(previousReport));
+    }
+  }
+  await writeFile(join(oldSeries, 'series.json'), JSON.stringify({ id, title: '原有论文', createdAt }));
+  const store = createHistoryStore(data);
+  assert.equal((await store.list()).length, 1);
+  assert.equal((await store.getSeries(id)).versions.at(-1).title, '之前的标题');
+  assert.deepEqual(await store.source(id, 2), second);
+  assert.equal(await store.markdown(id, 2), reportMarkdown(previousReport));
+  assert.equal(await readFile(join(oldSeries, 'versions', 'v000002', 'document.md'), 'utf8'), second.text);
+  assert.equal((await createHistoryStore(data).list()).length, 1);
+});

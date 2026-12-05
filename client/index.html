@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="style-nonce" content="__TEXTCOMPARE_STYLE_NONCE__">
+  <meta name="theme-color" content="#f7f9fc">
+  <title>文本对比</title>
+  <link rel="icon" href="/assets/brand.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/assets/styles.css">
+  <script type="module" src="/assets/app.js"></script>
+</head>
+<body>
+  <header class="app-header">
+    <a class="brand" href="#compare"><img src="/assets/brand.svg" alt="" width="27" height="27">文本对比</a>
+    <nav class="top-nav" aria-label="主导航">
+      <a id="nav-compare" href="#compare">单次对比</a>
+      <a id="nav-history" href="#history">版本历史</a>
+      <a id="nav-editor" href="#editor">编辑器</a>
+      <a id="nav-settings" href="#settings">设置</a>
+    </nav>
+  </header>
+  <main id="workspace"></main>
+  <div id="announcement" class="sr-only" role="status" aria-live="polite"></div>
+  <dialog id="series-dialog" class="dialog"></dialog>
+</body>
+</html>
