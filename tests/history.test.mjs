@@ -5,12 +5,25 @@ import { join } from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { compareDocuments, reportMarkdown } from '../shared/comparison.mjs';
+import { historyPageCount, historyPageEntries, historyPageForVersion } from '../client/history-view.mjs';
 import { startService } from '../server/service.mjs';
 import { createHistoryStore } from '../server/history.mjs';
 
 const first = { name: '写作手册-v1.md', text: '# 写作手册\n\n## 发布前检查\n- 检查附件。\n- 记录变更。\n' };
 const second = { name: '写作手册-v2.md', text: '# 写作手册\n\n## 发布前检查\n- 检查链接。\n- 记录变更。\n- 核对版本号。\n' };
 const third = { name: '写作手册-v3.md', text: second.text + '- 核对日期。\n' };
+
+test('history pages keep all version links in newest-first pages of 40', () => {
+  const versions = Array.from({ length: 202 }, (_, index) => ({ number: index + 1 }))
+    .filter(({ number }) => number !== 141);
+  const count = historyPageCount(versions);
+  const pages = Array.from({ length: count }, (_, index) => historyPageEntries(versions, index));
+  assert.deepEqual(pages.map((page) => page.length), [40, 40, 40, 40, 40, 1]);
+  assert.deepEqual(pages.flat(), versions.slice().reverse());
+  assert.equal(historyPageForVersion(versions, 202), 0);
+  assert.equal(historyPageForVersion(versions, pages[2][0].number), 2);
+  assert.equal(historyPageForVersion(versions, 1), 5);
+});
 
 test('a line inserted on the right does not change the old file’s displayed line numbers', () => {
   const { rows, report } = compareDocuments(first, second);
@@ -128,6 +141,73 @@ test('changing the storage folder copies named series and can resume when switch
 function readSourceNames(series) {
   return readdir(join(series, 'Versions')).then((files) => files.sort());
 }
+
+test('deleted versions stay out of history and surviving reports use the previous visible version', async (t) => {
+  const dataDirectory = await mkdtemp(join(tmpdir(), 'textcompare-trash-'));
+  let service = await startService({ port: 0, dataDirectory });
+  async function stop() {
+    service.server.close();
+    await once(service.server, 'close');
+  }
+  t.after(async () => {
+    if (service.server.listening) await stop();
+    await rm(dataDirectory, { recursive: true, force: true });
+  });
+  const request = (path, payload) => fetch(new URL(path, service.url), payload === undefined ? undefined : {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+  });
+  const { id } = await (await request('/api/series', { first, second })).json();
+  const series = `/api/series/${id}`;
+  const versions = `${series}/versions`;
+  assert.equal((await request(versions, { document: third, baseVersion: 2 })).status, 201);
+  const original = await (await request(`${versions}/3/report.md`)).text();
+  assert.equal((await request(`${versions}/2/trash`, {})).status, 200);
+  assert.equal((await request(`${versions}/2/trash`, {})).status, 200);
+  await stop();
+  service = await startService({ port: 0, dataDirectory });
+
+  const visible = await (await request(series)).json();
+  assert.deepEqual(visible.versions.map((version) => version.number), [1, 3]);
+  assert.deepEqual(visible.deletedVersions.map((version) => version.number), [2]);
+  assert.equal((await request(`${versions}/2/document`)).status, 404);
+  assert.deepEqual(await (await request(`${versions}/3/sources`)).json(), { older: first, newer: third });
+  const { report } = await (await request(`${versions}/3`)).json();
+  assert.equal(report.baseVersion, 1);
+  const downloaded = await request(`${versions}/3/report.md`);
+  assert.match(downloaded.headers.get('content-disposition'), /v1-to-v3\.md/);
+  const markdown = await downloaded.text();
+  assert.match(markdown, /v1 → v3/);
+  const exported = await (await request(`${versions}/3/export`, {})).json();
+  assert.equal(exported.markdown, markdown);
+  assert.match(exported.filename, /v1-to-v3\.md$/);
+
+  assert.equal((await request(`${versions}/2/restore`, {})).status, 200);
+  assert.deepEqual(await (await request(`${versions}/2/document`)).json(), second);
+  assert.equal(await (await request(`${versions}/3/report.md`)).text(), original);
+});
+
+test('deleting the latest version preserves its number and follows the series when moving storage', async (t) => {
+  const data = await mkdtemp(join(tmpdir(), 'textcompare-trash-storage-'));
+  t.after(() => rm(data, { recursive: true, force: true }));
+  const store = createHistoryStore(data);
+  const { directory: original } = await store.storage();
+  const { id } = await store.create({ first, second });
+  await store.changeDirectory(join(data, '新位置'));
+  await store.setVersionDeleted(id, 2, true);
+  await assert.rejects(store.setVersionDeleted(id, 1, true), { status: 409 });
+  await assert.rejects(store.append(id, { document: third, baseVersion: 2 }), { status: 409 });
+  assert.equal((await store.append(id, { document: third, baseVersion: 1 })).number, 3);
+
+  await store.changeDirectory(original);
+  const series = await store.getSeries(id);
+  assert.deepEqual(series.versions.map((version) => version.number), [1, 3]);
+  assert.deepEqual(series.deletedVersions.map((version) => version.number), [2]);
+  assert.match(await readFile(join(series.directory, 'Changes', 'v1-to-v3.md'), 'utf8'), /v1 → v3/);
+  await store.setVersionDeleted(id, 1, true);
+  assert.equal((await store.getVersion(id, 3)).report, null);
+  assert.deepEqual(await store.sources(id, 3), { older: null, newer: third });
+  await assert.rejects(store.markdown(id, 3), { status: 404 });
+});
 
 test('the previous UUID library is adopted with identical revisions and reports', async (t) => {
   const data = await mkdtemp(join(tmpdir(), 'textcompare-legacy-'));

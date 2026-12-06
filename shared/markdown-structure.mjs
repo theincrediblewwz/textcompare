@@ -17,9 +17,11 @@ export function markdownStructure(source) {
   const blocks = [];
   const headings = [];
   const roots = [];
+  const literalLines = [];
   const ancestors = [];
   const occurrences = new Map();
   for (const [index, token] of tokens.entries()) {
+    if (token.map && ['fence', 'code_block', 'math_block'].includes(token.type)) literalLines.push(token.map);
     if (token.level !== 0 || !token.map || token.nesting < 0) continue;
     const [line, afterLine] = token.map;
     const block = { from: offset(line), to: offset(afterLine), line, afterLine };
@@ -48,7 +50,7 @@ export function markdownStructure(source) {
     headings.push(heading);
     ancestors.push(heading);
   }
-  return { blocks, headings, roots, references: environment.references };
+  return { blocks, headings, roots, literalLines, references: environment.references };
 }
 
 export function headingAtLine(headings, line) {

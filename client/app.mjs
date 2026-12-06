@@ -1,4 +1,6 @@
-import { editorLink, historyLink, historyView, openSeriesDialog, versionPath } from './history-view.mjs';
+import {
+  editorLink, historyLink, historyPageCount, historyPageForVersion, historyView, openSeriesDialog, versionPath,
+} from './history-view.mjs';
 import { createDraftSaver, draftPath, draftsPath, saveEditorDraft, standaloneDraft } from './editor-drafts.mjs';
 import { lumenReview } from './lumen-view.mjs';
 import { counts, exportReport, exportSeriesReport, reportView } from './report-view.mjs';
@@ -259,6 +261,24 @@ function afterSave(result) {
   location.hash = historyLink(result.id, result.number);
 }
 
+function versionAfterDeletion(series, number) {
+  if (!series.deletedVersions?.some((version) => version.number === number)) return;
+  return series.versions.findLast((version) => version.number < number) ?? series.versions[0];
+}
+
+function afterVersionChange({ id, number }, removed) {
+  if (savedRevision?.id === id) {
+    savedRevision = undefined;
+    reportMessage = undefined;
+  }
+  showStatus(removed ? `已删除 v${number}。` : `已恢复 v${number}。`);
+  if (route().page !== 'history') return;
+  if (!removed && historyState.series?.id === id) {
+    window.history.replaceState(null, '', historyLink(id, number));
+  }
+  void loadHistory(false, true);
+}
+
 async function compareVersion(id, number) {
   const requestedHash = location.hash;
   try {
@@ -281,7 +301,7 @@ async function compareVersion(id, number) {
   }
 }
 
-async function loadHistory(showLoading = true) {
+async function loadHistory(showLoading = true, focusSelection = false) {
   const ticket = ++historyRequest;
   const current = route();
   if (current.page !== 'history') return;
@@ -293,15 +313,26 @@ async function loadHistory(showLoading = true) {
     const list = await api('/api/series');
     const selected = list.find((entry) => entry.id === current.id) ?? list[0];
     const series = selected ? await api(`/api/series/${selected.id}`) : null;
-    const number = series?.versions.find((entry) => entry.number === current.number)?.number ?? series?.versions.at(-1)?.number;
+    const replacement = series && series.id === current.id ? versionAfterDeletion(series, current.number) : null;
+    const number = replacement?.number
+      ?? series?.versions.find((entry) => entry.number === current.number)?.number
+      ?? series?.versions.at(-1)?.number;
     const selection = series ? await api(versionPath(series.id, number)) : null;
     if (ticket !== historyRequest || route().page !== 'history') return;
-    const oldScroll = workspace.querySelector('.timeline')?.scrollTop;
-    historyState = { list, series, selection };
+    if (replacement) window.history.replaceState(null, '', historyLink(series.id, number));
+    const sameSeries = series?.id === historyState.series?.id;
+    const page = !series ? 0
+      : sameSeries && !showLoading && historyState.selection?.version.number === number
+        ? Math.min(historyState.page, historyPageCount(series.versions) - 1)
+        : historyPageForVersion(series.versions, number);
+    const oldScroll = sameSeries && page === historyState.page ? workspace.querySelector('.timeline-scroll')?.scrollTop : 0;
+    historyState = { list, series, selection, page };
     render();
-    const timeline = workspace.querySelector('.timeline');
+    const timeline = workspace.querySelector('.timeline-scroll');
     if (timeline && oldScroll !== undefined) timeline.scrollTop = oldScroll;
-    if (!oldScroll) timeline?.querySelector('[aria-current="true"]')?.scrollIntoView({ block: 'nearest' });
+    const active = timeline?.querySelector('[aria-current="true"]');
+    if (focusSelection) active?.focus({ preventScroll: true });
+    if (!oldScroll || focusSelection) active?.scrollIntoView({ block: 'nearest' });
   } catch (failure) {
     if (ticket !== historyRequest || route().page !== 'history') return;
     historyState = { error: failure.message };
@@ -390,6 +421,10 @@ async function loadWriting(current, resumeLast = true) {
         }))?.hash;
       if (rememberedHash) current = route(rememberedHash);
     }
+    const series = current.id ? await api(`/api/series/${current.id}`) : null;
+    const replacement = series && versionAfterDeletion(series, current.number);
+    const redirectedHash = replacement ? editorLink(series.id, replacement.number) : undefined;
+    if (replacement) current = { ...current, number: replacement.number };
     if (ticket !== writingRequest) return;
     let key = current.lumenDraft ? `lumen-${current.lumenDraft}` : current.id ? `series-${current.id}-${current.number}`
       : current.draftId ? `draft-${current.draftId}` : null;
@@ -401,10 +436,8 @@ async function loadWriting(current, resumeLast = true) {
       const document = await api(`/api/lumen/inbox/${encodeURIComponent(current.lumenDraft)}`);
       record = { ...document, savedName: document.name, savedText: document.text, lumenDraftId: current.lumenDraft };
     }
-    if (current.id) {
-      const [series, document] = await Promise.all([
-        api(`/api/series/${current.id}`), api(`${versionPath(current.id, current.number)}/document`),
-      ]);
+    if (series) {
+      const document = await api(`${versionPath(current.id, current.number)}/document`);
       record = {
         ...document, savedName: document.name, savedText: document.text,
         title: series.title, id: current.id, number: current.number, latest: series.versions.at(-1).number,
@@ -417,7 +450,7 @@ async function loadWriting(current, resumeLast = true) {
     Object.assign(record, queued?.document ?? initial);
     const { writingView } = await definition;
     if (ticket !== writingRequest || route().page !== 'editor') return;
-    const hash = rememberedHash ?? (generic ? standaloneDraft(key) : location.hash);
+    const hash = redirectedHash ?? rememberedHash ?? (generic ? standaloneDraft(key) : location.hash);
     const entry = { key, hash, record };
     entry.controller = writingView(record, {
       open: startDraft,
@@ -465,7 +498,7 @@ async function loadWriting(current, resumeLast = true) {
     } else if (persisted.error) entry.controller.draftStatus('error', persisted.error);
     else entry.controller.draftStatus(persisted.current ? 'restored' : 'ready');
     writing = entry;
-    if (generic) window.history.replaceState(null, '', hash);
+    if (generic || redirectedHash) window.history.replaceState(null, '', hash);
     rememberWriting(hash);
     render();
   } catch (failure) {
@@ -491,6 +524,8 @@ function render() {
       create: () => openSeriesDialog({ onSaved: afterSave }),
       append: (series) => openSeriesDialog({ series, onSaved: afterSave }),
       compare: compareVersion,
+      changed: afterVersionChange,
+      setPage: (page) => { historyState.page = page; },
       reload: loadHistory,
     });
   } else if (page === 'settings') {
@@ -538,7 +573,9 @@ function navigate() {
 
 window.addEventListener('hashchange', navigate);
 window.addEventListener('focus', () => {
-  if (route().page === 'history' && !document.getElementById('series-dialog').open) loadHistory(false);
+  if (route().page !== 'history' || document.getElementById('series-dialog').open) return;
+  const menu = workspace.querySelector('.version-menu');
+  if (!menu?.showPopover || !menu.matches(':popover-open')) loadHistory(false);
 });
 window.addEventListener('dragover', (event) => {
   if (hasFiles(event)) event.preventDefault();

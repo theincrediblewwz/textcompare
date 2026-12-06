@@ -7,7 +7,7 @@ export function documentTitle(document) {
   return (heading || stem.replace(/[-_ .]+v\d+(?:\.\d+)*$/i, '') || '文档').trim().slice(0, 100);
 }
 
-export function reportFilename(title, version) {
+export function reportFilename(title, version, baseVersion = version - 1) {
   const stem = title.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '-').replace(/[. ]+$/g, '').slice(0, 60) || '差异报告';
-  return version ? `${stem}-v${version - 1}-to-v${version}.md` : `${stem}-差异报告.md`;
+  return version ? `${stem}-v${baseVersion}-to-v${version}.md` : `${stem}-差异报告.md`;
 }

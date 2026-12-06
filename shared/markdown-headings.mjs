@@ -1,4 +1,5 @@
 export const headingLevel = (token) => token.meta?.headingLevel ?? Number(token.tag.slice(1));
+export const numericHeading = /^( {0,3})#([1-9]\d{0,2}) $/;
 
 export function headingAttributes(level) {
   return { role: 'heading', 'aria-level': level, 'data-heading-level': level };

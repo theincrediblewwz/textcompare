@@ -1,5 +1,6 @@
 import { cp, lstat, mkdir, mkdtemp, open, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
-import { basename, extname, join } from 'node:path';
+import { basename, dirname, extname, join } from 'node:path';
+import { applyVersionDelta, decodeVersionDelta, encodeVersionDelta } from './version-deltas.mjs';
 
 export class RequestError extends Error {
   constructor(status, message) {
@@ -12,6 +13,7 @@ export const SERIES_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const VERSION_NAME = /^v\d{6}$/;
 const EDITION_META = '.textcompare';
 const VERSION_KEY = (number) => `v${String(number).padStart(6, '0')}`;
+const CHECKPOINTS = 5;
 export const readJSON = async (path) => JSON.parse(await readFile(path, 'utf8'));
 export const writeJSON = (path, value) => writeFile(path, JSON.stringify(value), { mode: 0o600 });
 
@@ -52,6 +54,25 @@ function versionsPath(directory) {
   return join(directory, EDITION_META, 'versions');
 }
 
+function deltaPath(directory, version) {
+  return join(versionsPath(directory), VERSION_KEY(version.number), 'delta.json.gz');
+}
+
+function originalPath(directory, version) {
+  return insideFolder(join(directory, 'Versions'), version.sourceFile);
+}
+
+async function writeAtomically(path, content) {
+  const stage = await mkdtemp(join(dirname(path), '.source-'));
+  try {
+    const file = join(stage, 'source');
+    await writeFile(file, content, { mode: 0o600, flush: true });
+    await rename(file, path);
+  } finally {
+    await rm(stage, { recursive: true, force: true });
+  }
+}
+
 export async function findSeries(root) {
   const folders = await directories(root, (name) => !name.startsWith('.'));
   const items = await Promise.all(folders.map(async (folder) => {
@@ -77,19 +98,123 @@ export async function readVersions(directory) {
   return Promise.all(entries.map((entry) => readJSON(join(versions, entry, 'version.json'))));
 }
 
-export async function snapshot(directory, version) {
+export async function writeVersionDeletion(directory, version, deletedAt) {
+  const { deletedAt: previous, ...metadata } = version;
+  if (previous === deletedAt) return;
   const entry = join(versionsPath(directory), VERSION_KEY(version.number));
-  const source = await readFile(insideFolder(join(directory, 'Versions'), version.sourceFile), 'utf8');
+  const stage = await mkdtemp(join(entry, '.update-'));
+  try {
+    const file = join(stage, 'version.json');
+    await writeJSON(file, deletedAt ? { ...metadata, deletedAt } : metadata);
+    await rename(file, join(entry, 'version.json'));
+  } finally {
+    await rm(stage, { recursive: true, force: true });
+  }
+}
+
+export async function snapshot(directory, version, versions) {
+  const source = await readSource(directory, version, versions);
   if (version.number === 1) return { version, source, report: null, markdown: null };
   const [report, markdown] = await Promise.all([
-    readJSON(join(entry, 'report.json')),
-    readFile(insideFolder(join(directory, 'Changes'), version.changeFile), 'utf8'),
+    readReport(directory, version),
+    readChanges(directory, version),
   ]);
   return { version, source, report, markdown };
 }
 
-export async function readSource(directory, version) {
-  return readFile(insideFolder(join(directory, 'Versions'), version.sourceFile), 'utf8');
+async function restoreSource(directory, versions, from, to, text) {
+  const step = from < to ? 1 : -1;
+  for (let index = from; index !== to; index += step) {
+    const left = versions[Math.min(index, index + step)];
+    const right = versions[Math.max(index, index + step)];
+    const delta = await decodeVersionDelta(await readFile(deltaPath(directory, right)));
+    if (delta.from !== left.number || delta.to !== right.number) throw new Error('版本差异顺序不一致。');
+    text = applyVersionDelta(delta, text, step < 0);
+  }
+  return text;
+}
+
+function byDistance(indices, target) {
+  return indices.slice().sort((a, b) => Math.abs(a - target) - Math.abs(b - target) || b - a);
+}
+
+async function availableSources(directory) {
+  const files = await readdir(join(directory, 'Versions'));
+  return new Set(files);
+}
+
+export async function readSource(directory, version, versions) {
+  try {
+    return await readFile(originalPath(directory, version), 'utf8');
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+  versions ??= await readVersions(directory);
+  // A save may move the checkpoints while an older source is being opened.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const target = versions.findIndex((item) => item.number === version.number);
+    if (target === -1) break;
+    const files = await availableSources(directory);
+    const choices = versions.flatMap((item, index) => files.has(item.sourceFile) ? [index] : []);
+    for (const from of byDistance(choices, target)) {
+      try {
+        const text = await readFile(originalPath(directory, versions[from]), 'utf8');
+        return await restoreSource(directory, versions, from, target, text);
+      } catch {
+        // A different checkpoint may still have an intact path to this version.
+      }
+    }
+    if (attempt === 0) versions = await readVersions(directory);
+  }
+  throw new RequestError(409, `无法从本机的版本快照与差异记录还原 v${version.number}。`);
+}
+
+export async function compactVersionSources(directory, versions, signal) {
+  if (versions.length <= CHECKPOINTS) return;
+  const files = await availableSources(directory);
+  const keep = Array.from({ length: CHECKPOINTS }, (_, index) =>
+    Math.ceil((index + 1) * versions.length / CHECKPOINTS) - 1);
+  const wanted = new Set(keep.map((index) => versions[index].sourceFile));
+  const missing = keep.filter((index) => !files.has(versions[index].sourceFile));
+  const retiring = versions.flatMap((version, index) =>
+    files.has(version.sourceFile) && !wanted.has(version.sourceFile) ? [index] : []);
+  if (!missing.length && !retiring.length) return;
+
+  for (let index = 1; index < versions.length; index++) {
+    if (signal?.aborted) return;
+    const version = versions[index];
+    const file = deltaPath(directory, version);
+    if (await statIfPresent(file)) continue;
+    const previous = versions[index - 1];
+    const [before, after] = await Promise.all([
+      readSource(directory, previous, versions), readSource(directory, version, versions),
+    ]);
+    await writeAtomically(file, await encodeVersionDelta(previous.number, before, version.number, after));
+  }
+  for (const index of missing) {
+    if (signal?.aborted) return;
+    const version = versions[index];
+    await writeAtomically(originalPath(directory, version), await readSource(directory, version, versions));
+  }
+
+  // Verify the retained snapshots and the on-disk patches before removing any full text.
+  let cursor;
+  for (const index of retiring) {
+    if (signal?.aborted) return;
+    const [nearest] = byDistance(keep, index);
+    if (!cursor || Math.abs(cursor.index - index) >= Math.abs(nearest - index)) {
+      cursor = { index: nearest, text: await readFile(originalPath(directory, versions[nearest]), 'utf8') };
+    }
+    const restored = await restoreSource(directory, versions, cursor.index, index, cursor.text);
+    if (restored !== await readFile(originalPath(directory, versions[index]), 'utf8')) {
+      throw new Error(`校验 v${versions[index].number} 失败，已保留全文。`);
+    }
+    cursor = { index, text: restored };
+  }
+  for (const index of retiring) {
+    if (signal?.aborted) return;
+    await rm(originalPath(directory, versions[index]), { force: true });
+  }
 }
 
 export async function readChanges(directory, version) {
@@ -127,7 +252,7 @@ export async function writeUniqueFile(directory, requested, content) {
   }
 }
 
-export async function commitSnapshot(directory, entry) {
+export async function commitSnapshot(directory, entry, previous) {
   const { version, source, report, markdown } = entry;
   const key = VERSION_KEY(version.number);
   const ledger = versionsPath(directory);
@@ -138,8 +263,13 @@ export async function commitSnapshot(directory, entry) {
     const original = await writeUniqueFile(join(directory, 'Versions'), `${key}-${version.fileName}`, source);
     assets.push(original);
     const next = { ...version, sourceFile: original.name };
+    if (previous) {
+      const delta = await encodeVersionDelta(previous.number, previous.text, version.number, source);
+      await writeFile(join(stage, 'delta.json.gz'), delta, { mode: 0o600, flush: true });
+    }
     if (report) {
-      const changes = await writeUniqueFile(join(directory, 'Changes'), `v${version.number - 1}-to-v${version.number}.md`, markdown);
+      const base = version.baseVersion ?? version.number - 1;
+      const changes = await writeUniqueFile(join(directory, 'Changes'), `v${base}-to-v${version.number}.md`, markdown);
       assets.push(changes);
       next.changeFile = changes.name;
       await writeJSON(join(stage, 'report.json'), report);
@@ -192,14 +322,17 @@ export async function importLegacyLibrary(legacy, root) {
     const series = await readJSON(join(directory, 'series.json'));
     const versions = join(directory, 'versions');
     await createSeriesFolder(root, series, async (destination) => {
+      let previous;
       for (const name of await directories(versions, (entry) => VERSION_NAME.test(entry))) {
         const dir = join(versions, name);
         const version = await readJSON(join(dir, 'version.json'));
         const source = await readFile(join(dir, 'document.md'), 'utf8');
         const report = version.number > 1 ? await readJSON(join(dir, 'report.json')) : null;
         const markdown = report ? await readFile(join(dir, 'changes.md'), 'utf8') : null;
-        await commitSnapshot(destination, { version, source, report, markdown });
+        await commitSnapshot(destination, { version, source, report, markdown }, previous);
+        previous = { number: version.number, text: source };
       }
+      await compactVersionSources(destination, await readVersions(destination));
     });
   }
 }
@@ -208,7 +341,9 @@ async function verifyOverlap(source, target) {
   for (let index = 0; index < Math.min(source.versions.length, target.versions.length); index++) {
     const first = source.versions[index];
     const second = target.versions[index];
-    const [a, b] = await Promise.all([snapshot(source.directory, first), snapshot(target.directory, second)]);
+    const [a, b] = await Promise.all([
+      snapshot(source.directory, first, source.versions), snapshot(target.directory, second, target.versions),
+    ]);
     if (first.number !== second.number || first.fileName !== second.fileName
         || first.createdAt !== second.createdAt || first.title !== second.title
         || a.source !== b.source || a.markdown !== b.markdown) {
@@ -236,7 +371,7 @@ export async function copyLibrary(sources, destination) {
     if (!target) continue;
     const [sourceVersions, targetVersions] = await Promise.all([readVersions(entry.directory), readVersions(target.directory)]);
     await verifyOverlap({ ...entry, versions: sourceVersions }, { ...target, versions: targetVersions });
-    merges.set(entry.id, { target, remaining: sourceVersions.slice(targetVersions.length) });
+    merges.set(entry.id, { target, sourceVersions, targetVersions });
   }
   for (const entry of sources) {
     const merge = merges.get(entry.id);
@@ -244,13 +379,25 @@ export async function copyLibrary(sources, destination) {
       await copySeries(destination, entry);
       continue;
     }
-    for (const version of merge.remaining) {
-      await commitSnapshot(merge.target.directory, await snapshot(entry.directory, version));
+    const remaining = merge.sourceVersions.slice(merge.targetVersions.length);
+    const base = merge.sourceVersions[merge.targetVersions.length - 1];
+    let previous = remaining.length && base
+      ? { number: base.number, text: await readSource(entry.directory, base, merge.sourceVersions) }
+      : null;
+    for (const version of remaining) {
+      const record = await snapshot(entry.directory, version, merge.sourceVersions);
+      await commitSnapshot(merge.target.directory, record, previous);
+      previous = { number: version.number, text: record.source };
+    }
+    for (const [index, version] of merge.targetVersions.entries()) {
+      const source = merge.sourceVersions[index];
+      if (source) await writeVersionDeletion(merge.target.directory, version, source.deletedAt);
     }
     const oldExports = join(entry.directory, 'Export');
     const newExports = join(merge.target.directory, 'Export');
     for (const file of await readdir(oldExports, { withFileTypes: true })) {
       if (file.isFile()) await writeUniqueFile(newExports, file.name, await readFile(join(oldExports, file.name)));
     }
+    await compactVersionSources(merge.target.directory, await readVersions(merge.target.directory));
   }
 }

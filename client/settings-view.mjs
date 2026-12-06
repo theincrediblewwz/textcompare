@@ -84,7 +84,7 @@ function storageForm(initial) {
     h('div', { class: 'actions' }, save, reveal),
     status,
     h('dl', { class: 'settings-structure' },
-      h('dt', {}, h('code', {}, 'Versions')), h('dd', {}, '原始 Markdown 版本'),
+      h('dt', {}, h('code', {}, 'Versions')), h('dd', {}, '最多五份 Markdown 全文快照'),
       h('dt', {}, h('code', {}, 'Changes')), h('dd', {}, '每次更新生成的差异报告'),
       h('dt', {}, h('code', {}, 'Export')), h('dd', {}, '通过导出按钮保存的报告'),
     ),

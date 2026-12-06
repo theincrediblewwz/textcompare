@@ -6,7 +6,7 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { MAX_FILE_BYTES, reportFilename } from '../shared/documents.mjs';
+import { MAX_FILE_BYTES } from '../shared/documents.mjs';
 import { createHistoryStore, RequestError } from './history.mjs';
 import { createEditorDraftStore } from './editor-drafts.mjs';
 import { SERIES_ID } from './library-files.mjs';
@@ -15,7 +15,7 @@ import { BRIDGE_BODY_LIMIT, BRIDGE_PATH, BRIDGE_VERSION, bridgeHealth, createLum
 const HOST = '127.0.0.1';
 const DEFAULT_PORT = 4387;
 const APP_ID = 'textcompare-local-v1';
-const STORAGE_API = 4;
+const STORAGE_API = 6;
 const runFile = promisify(execFile);
 const WEB_ROOT = fileURLToPath(new URL('../build/web/', import.meta.url));
 const MAX_REQUEST_BYTES = 64 * 1024 * 1024;
@@ -177,7 +177,12 @@ async function serveAPI(request, response, url, store, lumen, drafts, health) {
     return json(response, 200, await store.exportDocument(documentExport[1], await body(request, url.origin)));
   }
 
-  const version = path.match(/^\/api\/series\/([a-f0-9-]+)\/versions\/(\d+)(?:\/(sources|document|report\.md|source\.md|export))?$/);
+  const version = path.match(/^\/api\/series\/([a-f0-9-]+)\/versions\/(\d+)(?:\/(sources|document|report\.md|source\.md|export|trash|restore))?$/);
+  if (method === 'POST' && (version?.[3] === 'trash' || version?.[3] === 'restore')) {
+    const [, id, rawNumber, action] = version;
+    await body(request, url.origin, 512);
+    return json(response, 200, await store.setVersionDeleted(id, Number(rawNumber), action === 'trash'));
+  }
   if (version?.[3] === 'export' && method === 'POST') {
     await body(request, url.origin);
     return json(response, 200, await store.exportVersion(version[1], Number(version[2])));
@@ -185,21 +190,15 @@ async function serveAPI(request, response, url, store, lumen, drafts, health) {
   if (version && method === 'GET') {
     const [, id, rawNumber, action] = version;
     const number = Number(rawNumber);
-    if (action === 'sources') {
-      const [older, newer] = await Promise.all([
-        number > 1 ? store.source(id, number - 1) : null,
-        store.source(id, number),
-      ]);
-      return json(response, 200, { older, newer });
-    }
+    if (action === 'sources') return json(response, 200, await store.sources(id, number));
     if (action === 'source.md') {
       const source = await store.source(id, number);
       return sendMarkdown(response, source.name, source.text);
     }
     if (action === 'document') return json(response, 200, await store.source(id, number));
     if (action === 'report.md') {
-      const [series, markdown] = await Promise.all([store.getSeries(id), store.markdown(id, number)]);
-      return sendMarkdown(response, reportFilename(series.title, number), markdown);
+      const { filename, markdown } = await store.reportDownload(id, number);
+      return sendMarkdown(response, filename, markdown);
     }
     if (action) throw new RequestError(405, '请求方式不支持。');
     return json(response, 200, await store.getVersion(id, number));
@@ -295,6 +294,15 @@ export async function startService({
   const boundPort = server.address().port;
   if (discovery) server.once('close', discovery.publish('textcompare', boundPort));
   // A failed library initialization should still leave single comparisons and Settings accessible.
-  store.storage().catch((error) => console.error(error.message));
+  const maintenance = new AbortController();
+  server.once('close', () => maintenance.abort());
+  try {
+    await store.storage();
+    store.compactLibrary(maintenance.signal).catch((error) => {
+      if (!maintenance.signal.aborted) console.error(error.message);
+    });
+  } catch (error) {
+    console.error(error.message);
+  }
   return { url: serviceUrl(boundPort), server };
 }

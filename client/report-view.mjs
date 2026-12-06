@@ -43,7 +43,7 @@ export function reportBody(report) {
 }
 
 export function exportReport(report) {
-  downloadText(reportFilename(report.title, report.version), reportMarkdown(report));
+  downloadText(reportFilename(report.title, report.version, report.baseVersion), reportMarkdown(report));
   showStatus('已发起 Markdown 文件下载。');
 }
 

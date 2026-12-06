@@ -148,7 +148,7 @@ export function reportMarkdown(report) {
     `- 新增 ${report.addedCount} 行 · 删除 ${report.removedCount} 行`,
   ];
   if (report.version) {
-    markdown.push(`- 版本：v${report.version - 1} → v${report.version}`);
+    markdown.push(`- 版本：v${report.baseVersion ?? report.version - 1} → v${report.version}`);
     markdown.push(`- 时间：${report.createdAt}`);
   }
   markdown.push('');

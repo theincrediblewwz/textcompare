@@ -6,8 +6,9 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { compareDocuments, reportMarkdown } from '../shared/comparison.mjs';
 import { DOCUMENT_EXTENSIONS, MAX_FILE_BYTES, documentTitle, reportFilename } from '../shared/documents.mjs';
 import {
-  RequestError, SERIES_ID, commitSnapshot, copyLibrary, createSeriesFolder, findSeries,
+  RequestError, SERIES_ID, commitSnapshot, compactVersionSources, copyLibrary, createSeriesFolder, findSeries,
   importLegacyLibrary, readChanges, readJSON, readReport, readSource, readVersions, writeJSON, writeUniqueFile,
+  writeVersionDeletion,
 } from './library-files.mjs';
 
 export { RequestError };
@@ -20,7 +21,7 @@ function validDocument(input) {
   if (Buffer.byteLength(input.text) > MAX_FILE_BYTES || input.text.includes('\0')) {
     throw new RequestError(400, '文本文件需为有效的 UTF 文本，大小上限为 5 MB。');
   }
-  return { name: input.name, text: input.text };
+  return { name: input.name, text: input.text.toWellFormed() };
 }
 
 function optionalLabel(value) {
@@ -47,14 +48,24 @@ function titleForRevision(report, document) {
   return '导入 ' + document.name;
 }
 
-function revision(older, document, number, seriesTitle, label, createdAt) {
+function compareVersions(older, document, number, baseVersion, seriesTitle, createdAt) {
   const compared = compareDocuments(older, document, { includeRows: false }).report;
-  const report = { ...compared, title: seriesTitle, version: number, createdAt };
+  return { ...compared, title: seriesTitle, version: number, baseVersion, createdAt };
+}
+
+function revision(older, document, number, baseVersion, seriesTitle, label, createdAt) {
+  const report = compareVersions(older, document, number, baseVersion, seriesTitle, createdAt);
   const version = {
-    number, fileName: document.name, title: label || titleForRevision(report, document), createdAt,
+    number, baseVersion, fileName: document.name, title: label || titleForRevision(report, document), createdAt,
     addedCount: report.addedCount, removedCount: report.removedCount,
   };
   return { version, source: document.text, report, markdown: reportMarkdown(report) };
+}
+
+function orderedVersions(series) {
+  return series.deletedVersions.length
+    ? [...series.versions, ...series.deletedVersions].sort((a, b) => a.number - b.number)
+    : series.versions;
 }
 
 export function createHistoryStore(dataDirectory) {
@@ -116,6 +127,19 @@ export function createHistoryStore(dataDirectory) {
     }
   }
 
+  async function compactLibrary(signal) {
+    const { directory: root } = await storage();
+    for (const entry of await catalog(root)) {
+      if (signal?.aborted) return;
+      await serialize(async () => {
+        if (directory !== root || signal?.aborted) return;
+        await compactVersionSources(entry.directory, await readVersions(entry.directory), signal);
+      }).catch((error) => {
+        if (!signal?.aborted) console.error('无法整理版本快照：', error.message);
+      });
+    }
+  }
+
   function changeDirectory(address) {
     const target = directoryAddress(address);
     return serialize(async () => {
@@ -152,14 +176,19 @@ export function createHistoryStore(dataDirectory) {
     root ??= (await storage()).directory;
     const entry = (await catalog(root)).find((series) => series.id === id);
     if (!entry) throw new RequestError(404, '找不到这份版本系列。');
-    return { ...entry, versions: await readVersions(entry.directory) };
+    const versions = await readVersions(entry.directory);
+    return {
+      ...entry,
+      versions: versions.filter((version) => !version.deletedAt),
+      deletedVersions: versions.filter((version) => version.deletedAt),
+    };
   }
 
   async function list() {
     const { directory: root } = await storage();
     const entries = await catalog(root);
     const series = await Promise.all(entries.map(async (entry) => {
-      const versions = await readVersions(entry.directory);
+      const versions = (await readVersions(entry.directory)).filter((version) => !version.deletedAt);
       return { ...entry, count: versions.length, updatedAt: versions.at(-1)?.createdAt ?? entry.createdAt };
     }));
     return series.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
@@ -170,14 +199,38 @@ export function createHistoryStore(dataDirectory) {
       throw new RequestError(404, '找不到这个版本。');
     }
     const series = await getSeries(id);
-    const version = series.versions.find((entry) => entry.number === number);
+    const index = series.versions.findIndex((entry) => entry.number === number);
+    const version = series.versions[index];
     if (!version) throw new RequestError(404, '找不到这个版本。');
-    return { series, version };
+    return { series, version, previous: series.versions[index - 1] };
+  }
+
+  async function readDocument(directory, version, versions) {
+    return { name: version.fileName, text: await readSource(directory, version, versions) };
   }
 
   async function source(id, number) {
     const { series, version } = await readVersion(id, number);
-    return { name: version.fileName, text: await readSource(series.directory, version) };
+    return readDocument(series.directory, version, orderedVersions(series));
+  }
+
+  async function versionSources({ series, version, previous }) {
+    const versions = orderedVersions(series);
+    const [older, newer] = await Promise.all([
+      previous ? readDocument(series.directory, previous, versions) : null,
+      readDocument(series.directory, version, versions),
+    ]);
+    return { older, newer };
+  }
+
+  function usesSavedReport({ version, previous }) {
+    return previous.number === (version.baseVersion ?? version.number - 1);
+  }
+
+  async function updatedReport(entry) {
+    const { series, version, previous } = entry;
+    const { older, newer } = await versionSources(entry);
+    return compareVersions(older, newer, version.number, previous.number, series.title, version.createdAt);
   }
 
   function create(input) {
@@ -193,7 +246,9 @@ export function createHistoryStore(dataDirectory) {
       const folder = await createSeriesFolder(root, series, async (stage) => {
         const baseline = { number: 1, fileName: first.name, title: '初始版本', createdAt };
         await commitSnapshot(stage, { version: baseline, source: first.text });
-        if (second) await commitSnapshot(stage, revision(first, second, 2, title, label, createdAt));
+        if (second) {
+          await commitSnapshot(stage, revision(first, second, 2, 1, title, label, createdAt), { number: 1, text: first.text });
+        }
       });
       return { id, title, number: second ? 2 : 1, directory: folder };
     });
@@ -206,42 +261,75 @@ export function createHistoryStore(dataDirectory) {
       const series = await getSeries(id);
       const latest = series.versions.at(-1);
       if (input.baseVersion !== latest.number) {
-        throw new RequestError(409, '已有新的 v' + latest.number + '。请刷新版本历史，再确认要导入的文件。');
+        throw new RequestError(409, `当前的最新版本为 v${latest.number}。请刷新版本历史，再确认要导入的文件。`);
       }
-      const older = { name: latest.fileName, text: await readSource(series.directory, latest) };
-      const number = latest.number + 1;
-      const next = revision(older, document, number, series.title, label, new Date().toISOString());
+      const versions = orderedVersions(series);
+      const tail = versions.at(-1);
+      const number = tail.number + 1;
+      if (number > 999999) throw new RequestError(409, '此系列已达到版本数量上限。');
+      const older = await readDocument(series.directory, latest, versions);
+      const previous = {
+        number: tail.number,
+        text: tail === latest ? older.text : await readSource(series.directory, tail, versions),
+      };
+      const next = revision(older, document, number, latest.number, series.title, label, new Date().toISOString());
       try {
-        await commitSnapshot(series.directory, next);
+        await commitSnapshot(series.directory, next, previous);
       } catch (error) {
         if (error.code === 'EEXIST' || error.code === 'ENOTEMPTY') {
           throw new RequestError(409, '另一窗口已添加新版本，请刷新后重试。');
         }
         throw error;
       }
-      return { id, number, directory: series.directory };
+      const result = { id, number, directory: series.directory };
+      try {
+        await compactVersionSources(series.directory, await readVersions(series.directory));
+      } catch (error) {
+        console.error('无法整理版本快照：', error.message);
+        result.storageWarning = `v${number} 已保存，全文快照整理暂未完成。`;
+      }
+      return result;
+    });
+  }
+
+  function setVersionDeleted(id, number, remove) {
+    return serialize(async () => {
+      const series = await getSeries(id);
+      const version = series.versions.find((entry) => entry.number === number)
+        ?? series.deletedVersions.find((entry) => entry.number === number);
+      if (!version) throw new RequestError(404, '找不到这个版本。');
+      if (remove && !version.deletedAt && series.versions.length === 1) {
+        throw new RequestError(409, '每个系列至少保留一个版本。');
+      }
+      const deletedAt = remove ? version.deletedAt ?? new Date().toISOString() : undefined;
+      await writeVersionDeletion(series.directory, version, deletedAt);
+      return { id, number };
     });
   }
 
   async function getVersion(id, number) {
-    const { series, version } = await readVersion(id, number);
-    const report = number > 1 ? await readReport(series.directory, version) : null;
+    const entry = await readVersion(id, number);
+    const { series, version, previous } = entry;
+    if (!previous) return { version, report: null };
+    const report = usesSavedReport(entry) ? await readReport(series.directory, version) : await updatedReport(entry);
     return { version, report };
   }
 
-  async function markdown(id, number) {
-    const { series, version } = await readVersion(id, number);
-    if (number === 1) throw new RequestError(404, '初始版本可下载原文。');
-    return readChanges(series.directory, version);
+  async function reportDownload(id, number) {
+    const entry = await readVersion(id, number);
+    const { series, version, previous } = entry;
+    if (!previous) throw new RequestError(404, '初始版本可下载原文。');
+    const markdown = usesSavedReport(entry)
+      ? await readChanges(series.directory, version)
+      : reportMarkdown(await updatedReport(entry));
+    return { filename: reportFilename(series.title, number, previous.number), markdown, directory: series.directory };
   }
 
   function exportVersion(id, number) {
     return serialize(async () => {
-      const { series, version } = await readVersion(id, number);
-      if (number === 1) throw new RequestError(404, '初始版本可下载原文。');
-      const text = await readChanges(series.directory, version);
-      const output = await writeUniqueFile(join(series.directory, 'Export'), reportFilename(series.title, number), text);
-      return { filename: output.name, path: output.path, markdown: text };
+      const { filename, markdown, directory } = await reportDownload(id, number);
+      const output = await writeUniqueFile(join(directory, 'Export'), filename, markdown);
+      return { filename: output.name, path: output.path, markdown };
     });
   }
 
@@ -255,5 +343,10 @@ export function createHistoryStore(dataDirectory) {
     });
   }
 
-  return { storage, changeDirectory, list, create, getSeries, append, getVersion, source, markdown, exportVersion, exportDocument };
+  return {
+    storage, compactLibrary, changeDirectory, list, create, getSeries, append, setVersionDeleted, getVersion, source,
+    sources: async (id, number) => versionSources(await readVersion(id, number)),
+    markdown: async (id, number) => (await reportDownload(id, number)).markdown,
+    reportDownload, exportVersion, exportDocument,
+  };
 }

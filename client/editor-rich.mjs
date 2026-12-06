@@ -1,18 +1,25 @@
 import { exampleSetup } from 'prosemirror-example-setup';
+import { setBlockType } from 'prosemirror-commands';
+import { inputRules, textblockTypeInputRule } from 'prosemirror-inputrules';
 import { EditorState, Selection, TextSelection } from 'prosemirror-state';
 import { Decoration, DecorationSet, EditorView } from 'prosemirror-view';
 import { renderMarkdown } from '../shared/markdown-preview.mjs';
+import { numericHeading } from '../shared/markdown-headings.mjs';
 import { richParser, richSchema, writeRichMarkdown } from '../shared/rich-markdown.mjs';
 import { lineOffsets, markdownStructure, richSections } from '../shared/markdown-structure.mjs';
 import { formulaEditor } from './formula-editor.mjs';
 import { richToolbar } from './rich-toolbar.mjs';
 import { h } from './ui.mjs';
 
-export function createRichEditor(parent, source, { onInput, onPosition, onToggleHeading, typeset, startLine = 1 }) {
+export function createRichEditor(parent, source, { onInput, onPosition, onToggleHeading, onHeadingLevel, typeset, startLine = 1 }) {
   const structure = markdownStructure(source);
   const editorSections = richSections(source, structure);
   const formula = formulaEditor(parent, typeset);
-  const plugins = exampleSetup({ schema: richSchema, menuBar: false });
+  const heading = richSchema.nodes.heading;
+  const plugins = [
+    ...exampleSetup({ schema: richSchema, menuBar: false }),
+    inputRules({ rules: [textblockTypeInputRule(numericHeading, heading, (match) => ({ level: Number(match[2]) }))] }),
+  ];
   const reader = h('div', { class: 'rich-scroll' });
   const content = h('div', { class: 'rich-document', 'aria-label': '所见即所得编辑区' });
   let activeEntry;
@@ -24,7 +31,7 @@ export function createRichEditor(parent, source, { onInput, onPosition, onToggle
       view.dispatch(view.state.tr.replaceSelectionWith(node, false).scrollIntoView());
       view.focus();
     });
-  });
+  }, onHeadingLevel);
   reader.append(content);
   parent.prepend(toolbar.bar, reader, ...toolbar.dialogs);
   const entries = editorSections.map((part) => {
@@ -254,6 +261,15 @@ export function createRichEditor(parent, source, { onInput, onPosition, onToggle
     read: () => entries.map(write).join(''),
     location,
     place: reveal,
+    focus: () => viewAtCaret()?.focus(),
+    headingLevel: () => viewAtCaret()?.state.selection.$from.parent.attrs.level,
+    setHeading(level) {
+      const view = viewAtCaret();
+      if (!view) return false;
+      const { state, dispatch } = view;
+      const changed = setBlockType(heading, { level })(state, dispatch);
+      return changed || state.selection.$from.parent.hasMarkup(heading, { level });
+    },
     insertMarker(marker) {
       const view = viewAtCaret();
       if (!view) return;

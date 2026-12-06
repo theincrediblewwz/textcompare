@@ -1,13 +1,12 @@
-import { setBlockType, toggleMark } from 'prosemirror-commands';
+import { toggleMark } from 'prosemirror-commands';
 import { buildMenuItems } from 'prosemirror-example-setup';
 import { redo, undo } from 'prosemirror-history';
 import { richSchema } from '../shared/rich-markdown.mjs';
-import { MAX_FILE_BYTES } from '../shared/documents.mjs';
 import { action, h, icon } from './ui.mjs';
 
 const items = buildMenuItems(richSchema);
 
-export function richToolbar(viewAtCaret, insertFormula) {
+export function richToolbar(viewAtCaret, insertFormula, chooseHeadingLevel) {
   const entries = [];
   const { marks, nodes } = richSchema;
   let inputTarget;
@@ -24,21 +23,6 @@ export function richToolbar(viewAtCaret, insertFormula) {
     ),
   );
   title.id = 'rich-address-title';
-
-  let levelTarget;
-  const levelField = h('input', { type: 'number', required: true, min: 1, max: MAX_FILE_BYTES, step: 1, 'aria-label': '标题层级' });
-  const levelDialog = h('dialog', { class: 'dialog', 'aria-labelledby': 'rich-level-title' },
-    h('form', { class: 'dialog-form', onsubmit: (event) => {
-      event.preventDefault();
-      const { state, dispatch } = levelTarget;
-      setBlockType(nodes.heading, { level: levelField.valueAsNumber })(state, dispatch);
-      levelDialog.close();
-      levelTarget.focus();
-    } },
-    h('h2', { id: 'rich-level-title' }, '设置标题层级'), h('label', { class: 'field' }, '标题层级', levelField),
-    h('div', { class: 'dialog-footer' }, action('取消', () => levelDialog.close()),
-      h('button', { class: 'button button-primary', type: 'submit' }, '应用')),
-    ));
 
   function saveAddress(event) {
     event.preventDefault();
@@ -108,12 +92,7 @@ export function richToolbar(viewAtCaret, insertFormula) {
     const view = viewAtCaret();
     if (!view) return;
     if (types.value === 'image') address(view, 'image');
-    else if (types.value === 'deep') {
-      levelTarget = view;
-      levelField.value = String(Math.max(7, view.state.selection.$from.parent.attrs.level ?? 7));
-      levelDialog.showModal();
-      levelField.select();
-    }
+    else if (types.value === 'deep') chooseHeadingLevel();
     else {
       items[types.value].spec.run(view.state, view.dispatch, view, event);
       view.focus();
@@ -151,5 +130,5 @@ export function richToolbar(viewAtCaret, insertFormula) {
     }
   }
 
-  return { bar, dialogs: [dialog, levelDialog], update };
+  return { bar, dialogs: [dialog], update };
 }

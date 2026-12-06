@@ -4,13 +4,167 @@ import { action, api, bindDropTarget, dropFile, emptyState, fileInput, h, icon, 
 
 const day = new Intl.DateTimeFormat('zh-CN', { month: 'long', day: 'numeric' });
 const fullDay = new Intl.DateTimeFormat('sv-SE', { year: 'numeric', month: '2-digit', day: '2-digit' });
+const pageSize = 40;
 export const versionPath = (id, number) => `/api/series/${id}/versions/${number}`;
 export const historyLink = (id, number) => `#history/${id}${number ? `/${number}` : ''}`;
 export const editorLink = (id, number) => id ? `#editor/${id}/${number}` : '#editor';
+export const historyPageCount = (versions) => Math.max(1, Math.ceil(versions.length / pageSize));
+
+export function historyPageForVersion(versions, number) {
+  const index = versions.findIndex((version) => version.number === number);
+  return index < 0 ? 0 : Math.floor((versions.length - 1 - index) / pageSize);
+}
+
+export function historyPageEntries(versions, page) {
+  const end = Math.max(0, versions.length - page * pageSize);
+  return versions.slice(Math.max(0, end - pageSize), end).reverse();
+}
 
 function downloadLink(path, text, filename) {
   return h('a', { class: 'button button-secondary', href: path, download: filename },
     icon('download'), text);
+}
+
+function openVersionDialog(series, onChanged, target) {
+  const dialog = document.getElementById('series-dialog');
+  const removing = Boolean(target);
+  const message = h('p', { class: 'notice error dialog-error', role: 'alert', hidden: true });
+  let saving = false;
+  const close = action(removing ? '取消' : '关闭', () => dialog.close());
+
+  async function change(version) {
+    if (saving) return;
+    saving = true;
+    const buttons = [...dialog.querySelectorAll('button')];
+    for (const button of buttons) button.disabled = true;
+    message.hidden = true;
+    try {
+      const result = await api(`${versionPath(series.id, version.number)}/${removing ? 'trash' : 'restore'}`, {});
+      dialog.close();
+      onChanged(result, removing);
+    } catch (error) {
+      message.textContent = error.message;
+      message.hidden = false;
+    } finally {
+      saving = false;
+      for (const button of buttons) button.disabled = false;
+    }
+  }
+
+  const items = removing ? h('p', { class: 'muted' },
+    `v${target.number} · ${target.title} 将移到「已删除」，可以随时恢复。`)
+    : h('ul', { class: 'deleted-version-list' }, series.deletedVersions.slice().reverse().map((version) =>
+      h('li', {},
+        h('span', {}, `v${version.number} · ${version.title}`),
+        action('恢复', () => change(version), { title: `恢复 v${version.number}` }),
+      ),
+    ));
+
+  dialog.setAttribute('aria-labelledby', 'version-dialog-title');
+  dialog.oncancel = (event) => { if (saving) event.preventDefault(); };
+  dialog.replaceChildren(h('div', { class: 'dialog-form' },
+    h('h2', { id: 'version-dialog-title' }, removing ? `删除 v${target.number}` : '已删除的版本'),
+    items,
+    message,
+    h('div', { class: 'dialog-footer' }, close,
+      removing ? action('删除版本', () => change(target), { kind: 'danger' }) : null),
+  ));
+  dialog.showModal();
+  close.focus();
+}
+
+function versionMenu(series, onChanged) {
+  let target;
+  const canDelete = series.versions.length > 1;
+  const remove = h('button', {
+    type: 'button', role: 'menuitem', disabled: !canDelete,
+    onclick: () => {
+      menu.hidePopover();
+      openVersionDialog(series, onChanged, target);
+    },
+  }, '删除版本');
+  const menu = h('div', { class: 'version-menu', popover: 'auto', role: 'menu', 'aria-label': '版本操作' },
+    remove, canDelete ? null : h('p', {}, '至少保留一个版本'));
+
+  function open(event, version) {
+    event.preventDefault();
+    if (!menu.showPopover) {
+      if (canDelete) openVersionDialog(series, onChanged, version);
+      return;
+    }
+    const bounds = event.currentTarget.getBoundingClientRect();
+    const atPointer = event.type === 'contextmenu' && (event.clientX || event.clientY);
+    const x = atPointer ? event.clientX : bounds.right;
+    const y = atPointer ? event.clientY : bounds.bottom;
+    target = version;
+    if (!menu.matches(':popover-open')) menu.showPopover();
+    menu.style.left = `${Math.max(6, Math.min(x, innerWidth - menu.offsetWidth - 6))}px`;
+    menu.style.top = `${Math.max(6, Math.min(y, innerHeight - menu.offsetHeight - 6))}px`;
+    if (canDelete) remove.focus({ preventScroll: true });
+  }
+
+  return { menu, open };
+}
+
+function historyTimeline(series, version, page, actions) {
+  const { menu, open } = versionMenu(series, actions.changed);
+  const renderEntry = (entry) => h('li', { class: 'version-row', oncontextmenu: (event) => open(event, entry) },
+    h('a', {
+      href: historyLink(series.id, entry.number),
+      'aria-current': entry.number === version.number ? 'true' : null,
+      class: 'version-entry',
+      onkeydown: (event) => {
+        if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) open(event, entry);
+      },
+    },
+      h('span', { class: 'timeline-dot', 'aria-hidden': 'true' }),
+      h('span', { class: 'version-entry-body' },
+        h('strong', {}, `v${entry.number}`),
+        h('span', { class: 'version-entry-title' }, entry.title),
+        h('time', { datetime: entry.createdAt }, day.format(new Date(entry.createdAt))),
+      ),
+    ),
+    h('button', {
+      type: 'button', class: 'version-more', 'aria-label': `v${entry.number} 的操作`, 'aria-haspopup': 'menu',
+      onclick: (event) => open(event, entry),
+    }, '⋯'),
+  );
+  const versions = h('ol', { class: 'timeline-list' });
+  const scroll = h('div', { class: 'timeline-scroll' }, versions);
+  const total = historyPageCount(series.versions);
+  const previous = action('上一页', () => goToPage(page - 1), { kind: 'link' });
+  const next = action('下一页', () => goToPage(page + 1), { kind: 'link' });
+  const field = h('input', { type: 'number', min: 1, max: total, step: 1, required: true, 'aria-label': '版本页码' });
+  const pager = h('nav', { class: 'timeline-pager', 'aria-label': '版本分页', hidden: total < 2 },
+    previous,
+    h('form', { onsubmit: (event) => { event.preventDefault(); goToPage(field.valueAsNumber - 1); } },
+      field, h('span', {}, `/ ${total}`)),
+    next,
+  );
+
+  function paintPage() {
+    versions.replaceChildren(...historyPageEntries(series.versions, page).map(renderEntry));
+    field.value = String(page + 1);
+    previous.disabled = page === 0;
+    next.disabled = page === total - 1;
+    scroll.scrollTop = 0;
+  }
+
+  function goToPage(target) {
+    page = Math.max(0, Math.min(target, total - 1));
+    paintPage();
+    actions.setPage(page);
+    showStatus(`版本记录第 ${page + 1} 页，共 ${total} 页。`);
+  }
+
+  paintPage();
+  return h('aside', { class: 'timeline', 'aria-label': '版本记录' },
+    h('div', { class: 'timeline-heading' }, h('h2', {}, '版本记录'),
+      series.deletedVersions?.length
+        ? action(`已删除 (${series.deletedVersions.length})`, () => openVersionDialog(series, actions.changed), { kind: 'link' })
+        : null),
+    pager, scroll, menu,
+  );
 }
 
 export function historyView(state, actions) {
@@ -21,7 +175,7 @@ export function historyView(state, actions) {
     return h('section', { class: 'page' }, h('h1', {}, '版本历史'), h('p', { role: 'alert', class: 'notice error' }, state.error),
       action('重新读取', actions.reload));
   }
-  const { list, series, selection } = state;
+  const { list, series, selection, page } = state;
   if (!series) {
     return h('section', { class: 'page' }, h('h1', {}, '版本历史'),
       emptyState('clock-history', '建立一份文档的版本历史', '导入初始版本，之后每次更新都会和上一版比较。',
@@ -31,7 +185,8 @@ export function historyView(state, actions) {
 
   const { version, report } = selection;
   const path = versionPath(series.id, version.number);
-  const filename = report ? reportFilename(series.title, version.number) : version.fileName;
+  const base = report?.baseVersion ?? version.number - 1;
+  const filename = report ? reportFilename(series.title, version.number, base) : version.fileName;
   const notice = h('p', { class: 'notice', role: 'status', hidden: true });
   function showNotice(text, failed = false) {
     notice.textContent = text;
@@ -43,23 +198,6 @@ export function historyView(state, actions) {
       class: 'series-select', 'aria-label': '选择文档系列',
       onchange: (event) => { location.hash = historyLink(event.target.value); },
     }, list.map((entry) => h('option', { value: entry.id, selected: entry.id === series.id }, entry.title))),
-  );
-
-  const revisions = series.versions.slice().reverse().map((entry) =>
-    h('li', {},
-      h('a', {
-        href: historyLink(series.id, entry.number),
-        'aria-current': entry.number === version.number ? 'true' : null,
-        class: 'version-entry',
-      },
-        h('span', { class: 'timeline-dot', 'aria-hidden': 'true' }),
-        h('span', { class: 'version-entry-body' },
-          h('strong', {}, `v${entry.number}`),
-          h('span', { class: 'version-entry-title' }, entry.title),
-          h('time', { datetime: entry.createdAt }, day.format(new Date(entry.createdAt))),
-        ),
-      ),
-    ),
   );
 
   return h('section', { class: 'history-page' },
@@ -84,16 +222,13 @@ export function historyView(state, actions) {
       ),
     ),
     h('div', { class: 'history-layout' },
-      h('aside', { class: 'timeline', 'aria-label': '版本记录' },
-        h('h2', {}, '版本记录'),
-        h('ol', { class: 'timeline-list' }, revisions),
-      ),
+      historyTimeline(series, version, page, actions),
       h('article', { class: 'history-document' },
         h('header', { class: 'history-document-heading' },
           h('div', { class: 'history-document-title' },
             h('h2', {}, `v${version.number} · ${version.title}`),
             h('p', { class: 'report-meta' },
-              report ? `v${version.number - 1} → v${version.number}　·　` : '',
+              report ? `v${base} → v${version.number}　·　` : '',
               h('time', { datetime: version.createdAt }, fullDay.format(new Date(version.createdAt))),
             ),
             h('p', { class: 'history-filename' }, filename),
@@ -184,7 +319,7 @@ export function openSeriesDialog({ pair, initial, series, onSaved }) {
           ? api(`/api/series/${series.id}/versions`, { document: selected, label, baseVersion: latest })
           : api('/api/series', { first: selected, second: pair?.newer, title: titleField.value.trim(), label }));
         dialog.close();
-        showStatus(`已保存 v${result.number}。`);
+        showStatus(result.storageWarning ?? `已保存 v${result.number}。`);
         onSaved(result);
       } catch (failure) {
         error(failure.message);

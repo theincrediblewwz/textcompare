@@ -2,6 +2,7 @@ import { markdown } from '@codemirror/lang-markdown';
 import { foldEffect, foldedRanges, foldService, unfoldEffect } from '@codemirror/language';
 import { basicSetup, EditorView } from 'codemirror';
 import { DOCUMENT_EXTENSIONS, MAX_FILE_BYTES } from '../shared/documents.mjs';
+import { numericHeading } from '../shared/markdown-headings.mjs';
 import { headingAtLine, markdownStructure, removeSection } from '../shared/markdown-structure.mjs';
 import { createOutline } from './editor-outline.mjs';
 import { draftRecovery } from './editor-drafts.mjs';
@@ -71,6 +72,10 @@ export function writingView(record, actions) {
     return { from: doc.line(afterLine).to, to: doc.line(Math.min(endLine, doc.lines)).to };
   }
 
+  function isLiteralLine(doc, number) {
+    return sourceStructure(doc).literalLines.some(([from, to]) => from < number && number <= to);
+  }
+
   const editor = new EditorView({
     doc: record.text,
     parent: sourcePane,
@@ -85,6 +90,19 @@ export function writingView(record, actions) {
         return range.from < range.to ? range : null;
       }),
       EditorView.contentAttributes.of({ 'aria-label': 'Markdown 源码编辑区', spellcheck: 'false' }),
+      EditorView.inputHandler.of((view, from, to, text) => {
+        if (text !== ' ' || from !== to || view.composing || view.state.selection.ranges.length !== 1) return false;
+        const { doc } = view.state;
+        const line = doc.lineAt(from);
+        const match = numericHeading.exec(doc.sliceString(line.from, from) + text);
+        if (!match || isLiteralLine(doc, line.number)) return false;
+        const insert = match[1] + '#'.repeat(Number(match[2])) + ' ';
+        view.dispatch({
+          changes: { from: line.from, to, insert }, selection: { anchor: line.from + insert.length },
+          scrollIntoView: true, userEvent: 'input.type',
+        });
+        return true;
+      }),
       EditorView.updateListener.of((update) => {
         if (update.docChanged) {
           outlineFolds = outlineFolds.map(({ from, to }) => ({
@@ -348,6 +366,7 @@ export function writingView(record, actions) {
         if (next === 'rich') {
           rich = module.createRichEditor(richPane, sourceText(), {
             onInput: () => { actions.changed(); scheduleSync(); },
+            onHeadingLevel: chooseHeadingLevel,
             onToggleHeading: (key) => {
               const target = structure.headings.find((item) => item.key === key);
               if (!target) return;
@@ -425,7 +444,65 @@ export function writingView(record, actions) {
       notify('暂时无法复制 Prompt，请检查剪贴板权限后重试。', true);
     }
   }, { kind: 'small' });
-  const writingTools = h('div', { class: 'writing-tools', role: 'group', 'aria-label': 'AI 写作' }, insertMarker, copyPrompt);
+  const headingInput = h('input', {
+    type: 'number', required: true, min: 1, max: MAX_FILE_BYTES - 1, step: 1, 'aria-label': '标题层级',
+  });
+  const headingIssue = h('p', { class: 'notice error dialog-error', role: 'alert', hidden: true });
+  const headingDialog = h('dialog', { class: 'dialog', 'aria-labelledby': 'heading-level-title' },
+    h('form', { class: 'dialog-form', onsubmit: (event) => {
+      event.preventDefault();
+      const level = headingInput.valueAsNumber;
+      if (!(mode === 'rich' ? rich?.setHeading(level) : setSourceHeading(level))) {
+        headingIssue.textContent = '请把光标放在正文或标题中，再设置层级。';
+        headingIssue.hidden = false;
+        return;
+      }
+      headingDialog.close();
+      if (mode === 'rich') rich.focus();
+      else editor.focus();
+    } },
+    h('h2', { id: 'heading-level-title' }, '设置标题层级'),
+    h('label', { class: 'field' }, '标题层级', headingInput),
+    h('p', { class: 'muted' }, '也可以在行首输入 #30 并按空格，直接生成 30 级标题。'),
+    headingIssue,
+    h('div', { class: 'dialog-footer' }, action('取消', () => headingDialog.close()),
+      h('button', { class: 'button button-primary', type: 'submit' }, '应用')),
+    ));
+
+  function sourceHeadingAtCaret() {
+    const { doc, selection } = editor.state;
+    const head = selection.main.head;
+    const line = doc.lineAt(head);
+    const heading = sourceStructure(doc).headings.find((item) => item.line < line.number && line.number <= item.afterLine);
+    return { doc, head, line, heading };
+  }
+
+  function setSourceHeading(level) {
+    const { doc, head, line, heading } = sourceHeadingAtCaret();
+    if (isLiteralLine(doc, line.number)) return false;
+    const title = heading ? doc.line(heading.line + 1) : line;
+    const prefix = /^( {0,3})(?:#+(?:[ \t]+|$))?/.exec(title.text);
+    const insert = prefix[1] + '#'.repeat(level) + ' ';
+    const changes = [{ from: title.from, to: title.from + prefix[0].length, insert }];
+    if (heading?.afterLine === title.number + 1) {
+      const underline = doc.line(heading.afterLine);
+      if (/^ {0,3}(?:=+|-+)[ \t]*$/.test(underline.text)) changes.push({ from: title.to, to: underline.to });
+    }
+    const offset = Math.max(0, Math.min(head, title.to) - title.from - prefix[0].length);
+    editor.dispatch({ changes, selection: { anchor: title.from + insert.length + offset },
+      scrollIntoView: true, userEvent: 'input' });
+    return true;
+  }
+
+  function chooseHeadingLevel() {
+    headingInput.value = String((mode === 'rich' ? rich?.headingLevel() : sourceHeadingAtCaret().heading?.level) ?? 1);
+    headingIssue.hidden = true;
+    headingDialog.showModal();
+    headingInput.select();
+  }
+
+  const writingTools = h('div', { class: 'writing-more-group', role: 'group', 'aria-label': '写作工具' },
+    action('标题层级…', chooseHeadingLevel), insertMarker, copyPrompt);
 
   function validatedDraft() {
     const draft = readDraft();
@@ -520,7 +597,7 @@ export function writingView(record, actions) {
     record.savedName = draft.name;
     updateControls();
     saveFolds(outline.currentFolds());
-    notify(`已保存为 v${result.number}。`);
+    notify(result.storageWarning ?? `已保存为 v${result.number}。`, Boolean(result.storageWarning));
   }
 
   function restore(document) {
@@ -545,6 +622,30 @@ export function writingView(record, actions) {
       notify(error.message, true);
     }
   });
+  const moreToggle = h('summary', { class: 'button button-secondary' }, '更多',
+    h('span', { 'aria-hidden': 'true', class: 'writing-more-arrow' }, '⌄'));
+  const more = h('details', { class: 'writing-more' }, moreToggle,
+    h('div', { class: 'writing-more-panel', 'aria-label': '更多编辑操作', role: 'group',
+      onclick: (event) => { if (event.target.closest('button')) more.open = false; } },
+    h('div', { class: 'writing-more-group', role: 'group', 'aria-label': '文件与备份' },
+      action('新建', () => actions.open({ name: '未命名.md', text: '' })),
+      action('打开文件', () => file.click()), recovery.button),
+    writingTools,
+    h('div', { class: 'writing-more-group', role: 'group', 'aria-label': '应用联动' }, sendToLumen)),
+  );
+  function dismissMore(event) {
+    if (more.open && !more.contains(event.target)) more.open = false;
+  }
+  document.addEventListener('pointerdown', dismissMore);
+  more.addEventListener('focusout', (event) => {
+    if (event.relatedTarget && !more.contains(event.relatedTarget)) more.open = false;
+  });
+  more.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape' || !more.open) return;
+    event.preventDefault();
+    more.open = false;
+    moreToggle.focus();
+  });
   const element = h('section', {
     class: 'page writing-page',
     onkeydown: (event) => {
@@ -561,19 +662,14 @@ export function writingView(record, actions) {
         h('div', { class: 'writing-modes', role: 'group', 'aria-label': '编辑模式' }, [...modes.values()]),
       ),
       h('div', { class: 'actions writing-actions' },
-        outlineButton, recovery.button, writingTools,
-        file,
-        action('新建', () => actions.open({ name: '未命名.md', text: '' })),
-        action('打开文件', () => file.click()),
-        sendToLumen,
-        exportMarkdown,
+        outlineButton, file, exportMarkdown,
         record.compareSlot ? action('应用到对比', () => {
           try { actions.apply(validatedDraft()); } catch (error) { notify(error.message, true); }
         }) : null,
-        save,
+        save, more,
       ),
     ),
-    status, h('div', { class: 'writing-body' }, outline.pane, splitPanel, richPane, mapPane), recovery.dialog,
+    status, h('div', { class: 'writing-body' }, outline.pane, splitPanel, richPane, mapPane), recovery.dialog, headingDialog,
   );
 
   fileName.addEventListener('input', () => { actions.changed(); scheduleSync(); });
@@ -591,6 +687,7 @@ export function writingView(record, actions) {
     saved, snapshot, draftStatus, restore, notify,
     destroy() {
       disposed = true;
+      document.removeEventListener('pointerdown', dismissMore);
       clearTimeout(syncTimer);
       rich?.destroy();
       mindMap?.destroy();
