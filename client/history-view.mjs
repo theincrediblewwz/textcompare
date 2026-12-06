@@ -258,13 +258,13 @@ export function historyView(state, actions) {
   );
 }
 
-export function openSeriesDialog({ pair, initial, series, onSaved }) {
+export function openSeriesDialog({ pair, initial, series, destinations, onSaved }) {
   const dialog = document.getElementById('series-dialog');
   let selected = initial ?? pair?.older;
   let reading = 0;
   let saving = false;
   const latest = series?.versions.at(-1)?.number;
-  const title = series ? '添加版本' : '新建版本系列';
+  const title = destinations ? '保存到版本系列' : series ? '添加版本' : '新建版本系列';
   const message = h('p', { class: 'notice error dialog-error', role: 'alert', hidden: true });
   const titleField = h('input', {
     type: 'text', name: 'title', maxlength: '100', placeholder: '例如：写作手册',
@@ -273,6 +273,20 @@ export function openSeriesDialog({ pair, initial, series, onSaved }) {
   const labelField = h('input', { type: 'text', name: 'label', maxlength: '100', placeholder: '例如：完善发布前检查' });
   const fileName = h('span', { class: 'dialog-filename' }, '拖入 Markdown 文件');
   const save = h('button', { type: 'submit', class: 'button button-primary', disabled: !selected }, '保存');
+  const destination = destinations?.length ? h('select', {
+    name: 'series', onchange: updateDestination,
+  },
+  h('option', { value: '' }, '新建版本系列'),
+  destinations.map((entry) => h('option', { value: entry.id }, entry.title)),
+  ) : null;
+  const titleRow = h('label', { class: 'field' }, '系列名称', titleField);
+  const labelRow = h('label', { class: 'field' }, '版本标题（可选）', labelField);
+
+  function updateDestination() {
+    titleRow.hidden = Boolean(destination?.value);
+    labelRow.hidden = !series && !pair && !destination?.value;
+    save.textContent = destination?.value ? '保存为新版本' : '保存';
+  }
 
   function error(text) {
     message.hidden = !text;
@@ -311,41 +325,46 @@ export function openSeriesDialog({ pair, initial, series, onSaved }) {
       saving = true;
       cancel.disabled = true;
       save.disabled = true;
+      if (destination) destination.disabled = true;
       save.textContent = '正在保存…';
       error('');
       try {
         const label = labelField.value.trim();
-        const result = await (series
-          ? api(`/api/series/${series.id}/versions`, { document: selected, label, baseVersion: latest })
+        const target = series ?? (destination?.value ? await api(`/api/series/${destination.value}`) : null);
+        const result = await (target
+          ? api(`/api/series/${target.id}/versions`, { document: selected, label, baseVersion: target.versions.at(-1)?.number })
           : api('/api/series', { first: selected, second: pair?.newer, title: titleField.value.trim(), label }));
         dialog.close();
         showStatus(result.storageWarning ?? `已保存 v${result.number}。`);
-        onSaved(result);
+        onSaved(target ? { ...result, title: target.title } : result);
       } catch (failure) {
         error(failure.message);
       } finally {
         saving = false;
         cancel.disabled = false;
         save.disabled = !selected;
-        save.textContent = '保存';
+        if (destination) destination.disabled = false;
+        updateDestination();
       }
     },
   },
     h('h2', { id: 'series-dialog-title' }, title),
+    destination ? h('label', { class: 'field' }, '目标系列', destination) : null,
     series
-      ? h('p', { class: 'muted' }, `v${latest + 1} 将与 v${latest} 比较，差异报告会随版本一起保存。`)
-      : h('label', { class: 'field' }, '系列名称', titleField),
+      ? h('p', { class: 'muted' }, `新版本将与 v${latest} 比较，差异报告会随版本一起保存。`)
+      : titleRow,
     pair
       ? h('div', { class: 'picked-pair' }, h('p', {}, `v1　${pair.older.name}`), h('p', {}, `v2　${pair.newer.name}`))
-      : initial ? h('div', { class: 'picked-pair' }, h('p', {}, `v${series ? latest + 1 : 1}　${initial.name}`)) : drop,
-    (series || pair) ? h('label', { class: 'field' }, '版本标题（可选）', labelField) : null,
+      : initial ? h('div', { class: 'picked-pair' }, h('p', {}, initial.name)) : drop,
+    labelRow,
     message,
     h('div', { class: 'dialog-footer' }, cancel, save),
   );
   dialog.setAttribute('aria-labelledby', 'series-dialog-title');
   dialog.oncancel = (event) => { if (saving) event.preventDefault(); };
   dialog.replaceChildren(form);
+  updateDestination();
   dialog.showModal();
   if (series && !initial) drop.querySelector('button').focus();
-  else (series ? labelField : titleField).focus();
+  else (destination ?? (series ? labelField : titleField)).focus();
 }

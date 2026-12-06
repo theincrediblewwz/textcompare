@@ -288,7 +288,13 @@ h3 { font-size: 16px; }
 }
 .writing-more-group .button:enabled:hover { background: var(--blue-light); color: var(--blue); }
 .writing-notice { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
-.writing-body { flex: 1; display: flex; gap: 12px; min-height: 380px; }
+.writing-body { position: relative; flex: 1; display: flex; gap: 12px; min-height: 380px; }
+.writing-drop-prompt {
+  position: absolute; inset: 0; z-index: 11; display: none; place-items: center; pointer-events: none;
+  border: 2px dashed var(--blue); border-radius: var(--radius); background: #edf3ffd9;
+}
+.writing-page.is-drop-target .writing-drop-prompt { display: grid; }
+.writing-drop-prompt span { padding: 8px 14px; border-radius: 6px; background: white; color: var(--blue); font-weight: 650; }
 .writing-split { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; min-width: 0; }
 .writing-column { min-height: 0; min-width: 0; display: flex; flex-direction: column; border: 1px solid var(--rule); border-radius: var(--radius); background: white; }
 .writing-column > h2 { padding: 10px 14px; border-bottom: 1px solid var(--rule); font-size: 14px; color: var(--muted); }
@@ -584,7 +590,7 @@ h3 { font-size: 16px; }
 .dialog::backdrop { background: #1b29445e; }
 .dialog-form { display: grid; gap: 15px; }
 .dialog-form .field { display: grid; gap: 5px; font-size: 14px; font-weight: 650; }
-.dialog-form input:is([type=text], [type=number]) { width: 100%; border: 1px solid #b8c8db; border-radius: 6px; padding: 9px 11px; color: var(--ink); background: var(--white); font-weight: 400; }
+.dialog-form input:is([type=text], [type=number]), .dialog-form select { width: 100%; border: 1px solid #b8c8db; border-radius: 6px; padding: 9px 11px; color: var(--ink); background: var(--white); font-weight: 400; }
 .dialog-drop { display: flex; align-items: center; gap: 8px; padding: 10px; border: 1px dashed #a3b4cd; border-radius: var(--radius); background: var(--pane); }
 .dialog-filename { font-size: 14px; flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .picked-pair { display: grid; gap: 5px; padding: 10px 13px; background: var(--pane); border-radius: var(--radius); font-size: 14px; overflow-wrap: anywhere; }

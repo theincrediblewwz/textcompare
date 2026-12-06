@@ -7,7 +7,7 @@ import { headingAtLine, markdownStructure, removeSection } from '../shared/markd
 import { createOutline } from './editor-outline.mjs';
 import { draftRecovery } from './editor-drafts.mjs';
 import { lumenTransfers } from './lumen-view.mjs';
-import { action, api, downloadText, fileInput, h, readDocument } from './ui.mjs';
+import { action, api, bindDropTarget, downloadText, dropFile, fileInput, h, readDocument } from './ui.mjs';
 import { createWritingPreview } from './writing-preview.mjs';
 
 const writingMarker = '【】';
@@ -54,6 +54,7 @@ export function writingView(record, actions) {
   let disposed = false;
   let saving = false;
   let exporting = false;
+  let openingFile = 0;
   const branchUndo = [];
   const sourceStructures = new WeakMap();
   const livePreview = createWritingPreview(preview, (message) => notify(message, true));
@@ -164,7 +165,7 @@ export function writingView(record, actions) {
   }
 
   function updateControls() {
-    save.textContent = saving ? '正在保存…' : (record.id ? '保存为新版本' : '存为版本系列');
+    save.textContent = saving ? '正在保存…' : (record.id ? '保存为新版本' : '保存到系列');
     save.disabled = saving;
     versionLabel.textContent = record.id
       ? `${record.title} · v${record.number}${record.number !== record.latest ? ` · 保存时与最新的 v${record.latest} 比较` : ''}`
@@ -615,13 +616,16 @@ export function writingView(record, actions) {
 
   const recovery = draftRecovery({ key: actions.key, flush: actions.flush, restore: actions.restore, openDraft: actions.openDraft });
 
-  const file = fileInput('选择要编辑的 Markdown', async (item) => {
+  async function openFile(item) {
+    const request = ++openingFile;
     try {
-      actions.open(await readDocument(item));
+      const document = await readDocument(item);
+      if (!disposed && request === openingFile) await actions.open(document);
     } catch (error) {
-      notify(error.message, true);
+      if (!disposed && request === openingFile) notify(error.message, true);
     }
-  });
+  }
+  const file = fileInput('选择要编辑的 Markdown', openFile);
   const moreToggle = h('summary', { class: 'button button-secondary' }, '更多',
     h('span', { 'aria-hidden': 'true', class: 'writing-more-arrow' }, '⌄'));
   const more = h('details', { class: 'writing-more' }, moreToggle,
@@ -669,8 +673,14 @@ export function writingView(record, actions) {
         save, more,
       ),
     ),
-    status, h('div', { class: 'writing-body' }, outline.pane, splitPanel, richPane, mapPane), recovery.dialog, headingDialog,
+    status, h('div', { class: 'writing-body' }, outline.pane, splitPanel, richPane, mapPane,
+      h('div', { class: 'writing-drop-prompt', 'aria-hidden': 'true' }, h('span', {}, '松开以打开文档'))),
+    recovery.dialog, headingDialog,
   );
+  bindDropTarget(element, {
+    capture: true,
+    receive: (event) => dropFile(event, openFile, (error) => notify(error, true)),
+  });
 
   fileName.addEventListener('input', () => { actions.changed(); scheduleSync(); });
   updateControls();

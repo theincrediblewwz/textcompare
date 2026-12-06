@@ -68,27 +68,29 @@ export function hasFiles(event) {
   return Boolean(event.dataTransfer?.types.includes('Files'));
 }
 
-export function bindDropTarget(node, { receive }) {
+export function bindDropTarget(node, { receive, capture = false }) {
   function dragOver(event) {
     if (!hasFiles(event)) return;
     event.preventDefault();
+    if (capture) event.stopPropagation();
     event.dataTransfer.dropEffect = 'copy';
     node.classList.add('is-drop-target');
   }
 
-  node.addEventListener('dragenter', dragOver);
-  node.addEventListener('dragover', dragOver);
+  node.addEventListener('dragenter', dragOver, capture);
+  node.addEventListener('dragover', dragOver, capture);
   node.addEventListener('dragleave', (event) => {
     if (!(event.relatedTarget instanceof Node) || !node.contains(event.relatedTarget)) {
       node.classList.remove('is-drop-target');
     }
-  });
+  }, capture);
   node.addEventListener('drop', (event) => {
     node.classList.remove('is-drop-target');
     if (!hasFiles(event)) return;
     event.preventDefault();
+    if (capture) event.stopPropagation();
     receive(event);
-  });
+  }, capture);
 }
 
 export function dropFile(event, onFile, onError) {

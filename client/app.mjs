@@ -34,6 +34,7 @@ let writing;
 let lastWritingHash;
 let writingLocationSave = Promise.resolve();
 let writingRequest = 0;
+let openingDraftRequest = 0;
 let writingError = '';
 let review;
 const pendingDrafts = new Map();
@@ -363,12 +364,16 @@ function leaveWriting() {
 }
 
 async function startDraft(document, compareSlot) {
+  const request = ++openingDraftRequest;
+  const from = location.hash;
   try {
     const key = `draft-${crypto.randomUUID()}`;
     await saveEditorDraft(key, null, document);
+    if (request !== openingDraftRequest || location.hash !== from) return;
     if (compareSlot) compareSlots.set(key, compareSlot);
     location.hash = standaloneDraft(key);
   } catch (failure) {
+    if (request !== openingDraftRequest || location.hash !== from) return;
     if (writing) writing.controller.notify(failure.message, true);
     else announceError(failure.message);
   }
@@ -475,7 +480,12 @@ async function loadWriting(current, resumeLast = true) {
       },
       save: async (draft) => {
         if (!record.id) {
-          openSeriesDialog({ initial: draft, onSaved: (result) => storedWriting(entry, result, draft, result.title) });
+          const destinations = await api('/api/series');
+          if (writing !== entry) return;
+          openSeriesDialog({
+            initial: draft, destinations,
+            onSaved: (result) => storedWriting(entry, result, draft, result.title),
+          });
           return;
         }
         const seriesPath = `/api/series/${record.id}`;
