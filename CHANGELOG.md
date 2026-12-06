@@ -1,5 +1,10 @@
 # 更新说明
 
+## 0.4.1
+
+- Lumen 的 Markdown 文档白板可以把整篇稿件送到 TextCompare，并直接打开编辑器。
+- 在 TextCompare 修改过的稿件可以送往 Lumen。Lumen 回传修改稿后，TextCompare 用发送时的稿件作为对比基准。
+
 ## 0.4.0
 
 网页和 macOS 共用新版 Markdown 编辑器与思维导图。

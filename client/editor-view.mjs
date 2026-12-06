@@ -4,6 +4,7 @@ import { basicSetup, EditorView } from 'codemirror';
 import { DOCUMENT_EXTENSIONS, MAX_FILE_BYTES } from '../shared/documents.mjs';
 import { headingAtLine, markdownStructure, removeSection } from '../shared/markdown-structure.mjs';
 import { createOutline } from './editor-outline.mjs';
+import { lumenTransfers } from './lumen-view.mjs';
 import { action, api, downloadText, fileInput, h, readDocument } from './ui.mjs';
 import { createWritingPreview } from './writing-preview.mjs';
 
@@ -119,8 +120,8 @@ export function writingView(record, actions) {
     save.disabled = saving;
     versionLabel.textContent = record.id
       ? `${record.title} · v${record.number}${record.number !== record.latest ? ` · 保存时与最新的 v${record.latest} 比较` : ''}`
-      : '';
-    versionLabel.hidden = !record.id;
+      : record.fromLumen ? '来自 Lumen' : '';
+    versionLabel.hidden = !record.id && !record.fromLumen;
   }
 
   function updateDirty() {
@@ -374,6 +375,25 @@ export function writingView(record, actions) {
     }
   }, { symbol: 'download' });
 
+  const sendToLumen = action('送到 Lumen', async () => {
+    sendToLumen.disabled = true;
+    try {
+      const document = validatedDraft();
+      notify('正在连接 Lumen…');
+      const sent = await api(lumenTransfers, {
+        document, seriesId: record.id, sourceVersion: record.number, desktop: Boolean(window.textCompareDesktop),
+      });
+      if (disposed) return;
+      const link = h('a', { class: 'button button-small', href: new URL(sent.comparisonUrl).hash }, '查看回传');
+      notify(sent.confirmed ? '已送到 Lumen。完成编辑后，可从 Lumen 送回当前稿。'
+        : 'Lumen 未确认收到。可在回传页面查看进度或重试。', !sent.confirmed, link);
+    } catch (error) {
+      if (!disposed) notify(error.message, true);
+    } finally {
+      sendToLumen.disabled = false;
+    }
+  });
+
   const save = action('保存为新版本', async () => {
     if (saving) return;
     try {
@@ -435,6 +455,7 @@ export function writingView(record, actions) {
         file,
         action('新建', () => actions.open({ name: '未命名.md', text: '' })),
         action('打开文件', () => file.click()),
+        sendToLumen,
         exportMarkdown,
         record.compareSlot ? action('应用到对比', () => {
           try { actions.apply(validatedDraft()); } catch (error) { notify(error.message, true); }

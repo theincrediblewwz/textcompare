@@ -17,19 +17,19 @@ function fromWorkspace(event) {
 }
 
 function openWindow(page) {
-  if (!service) return;
+  if (!service) return false;
+  const hash = typeof page === 'string' ? page : '';
   if (window) {
     if (window.isMinimized()) window.restore();
     window.show();
     window.focus();
-    if (page === 'settings') window.webContents.executeJavaScript("location.hash = '#settings'").catch(() => {});
-    return;
+    return hash ? window.webContents.executeJavaScript(`location.hash = ${JSON.stringify(hash)}`).then(() => true, () => false) : true;
   }
 
   const isMac = process.platform === 'darwin';
   const url = new URL(service.url);
   if (isMac) url.searchParams.set('window', 'mac');
-  if (page === 'settings') url.hash = 'settings';
+  if (hash) url.hash = hash;
 
   window = new BrowserWindow({
     title: '文本对比',
@@ -51,7 +51,10 @@ function openWindow(page) {
   });
   window.once('ready-to-show', () => window?.show());
   window.on('closed', () => { window = undefined; });
-  window.loadURL(url.href).catch((error) => dialog.showErrorBox('无法打开文本对比', error.message));
+  return window.loadURL(url.href).then(() => true, (error) => {
+    dialog.showErrorBox('无法打开文本对比', error.message);
+    return false;
+  });
 }
 
 if (!app.requestSingleInstanceLock()) {
@@ -64,7 +67,7 @@ if (!app.requestSingleInstanceLock()) {
   });
   app.on('before-quit', () => service?.server?.close());
   app.whenReady().then(async () => {
-    service = await startService();
+    service = await startService({ openInDesktop: openWindow });
     ipcMain.handle('storage:choose-directory', async (event, current) => {
       if (!fromWorkspace(event)) {
         throw new Error('文件夹选择只能从文本对比窗口打开。');

@@ -1,4 +1,5 @@
 import { editorLink, historyLink, historyView, openSeriesDialog, versionPath } from './history-view.mjs';
+import { lumenReview } from './lumen-view.mjs';
 import { counts, exportReport, exportSeriesReport, reportView } from './report-view.mjs';
 import { settingsView } from './settings-view.mjs';
 import { action, api, bindDropTarget, dropFile, emptyState, fileInput, h, hasFiles, icon, readDocument, showStatus } from './ui.mjs';
@@ -27,13 +28,16 @@ let historyState = { loading: true };
 let writing;
 let writingRequest = 0;
 let writingError = '';
+let review;
 const drafts = new Map();
 
 const worker = new Worker('/assets/compare-worker.js', { type: 'module' });
 
 function route() {
   const [page, id, number] = location.hash.slice(1).split('/');
+  if (page === 'editor' && id === 'lumen' && number) return { page, lumenDraft: number };
   if (page === 'history' || page === 'editor') return { page, id, number: Number(number) };
+  if (page === 'lumen') return { page, id, returnId: number };
   return { page: page === 'report' || page === 'settings' ? page : 'compare' };
 }
 
@@ -341,7 +345,7 @@ function storedWriting(entry, result, draft, title) {
 }
 
 async function loadWriting(current) {
-  const key = editorLink(current.id, current.number);
+  const key = current.lumenDraft ? `#editor/lumen/${current.lumenDraft}` : editorLink(current.id, current.number);
   if (writing?.key === key) {
     render();
     return;
@@ -353,6 +357,10 @@ async function loadWriting(current) {
   try {
     const definition = import('./editor-view.mjs');
     let record = drafts.get(key);
+    if (!record && current.lumenDraft) {
+      const document = await api(`/api/lumen/inbox/${encodeURIComponent(current.lumenDraft)}`);
+      record = { ...document, savedName: document.name, savedText: document.text, fromLumen: true };
+    }
     if (!record && current.id) {
       const [series, document] = await Promise.all([
         api(`/api/series/${current.id}`), api(`${versionPath(current.id, current.number)}/document`),
@@ -407,7 +415,7 @@ async function loadWriting(current) {
 
 function render() {
   const { page } = route();
-  const active = page === 'report' ? 'compare' : page;
+  const active = page === 'report' ? 'compare' : page === 'lumen' ? 'history' : page;
   for (const name of ['compare', 'history', 'editor', 'settings']) {
     const link = document.getElementById(`nav-${name}`);
     if (name === active) link.setAttribute('aria-current', 'page');
@@ -423,6 +431,8 @@ function render() {
     });
   } else if (page === 'settings') {
     view = settingsView();
+  } else if (page === 'lumen') {
+    view = review.element;
   } else if (page === 'editor') {
     view = writing?.controller.element ?? h('section', { class: 'page' }, h('h1', {}, 'Markdown 编辑器'),
       writingError
@@ -442,6 +452,8 @@ function render() {
 
 function navigate() {
   const current = route();
+  review?.destroy();
+  review = current.page === 'lumen' ? lumenReview(current, afterSave) : null;
   if (current.page === 'editor') {
     historyRequest++;
     void loadWriting(current);

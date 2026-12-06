@@ -202,7 +202,7 @@ export function openSeriesDialog({ pair, initial, series, onSaved }) {
       : h('label', { class: 'field' }, '系列名称', titleField),
     pair
       ? h('div', { class: 'picked-pair' }, h('p', {}, `v1　${pair.older.name}`), h('p', {}, `v2　${pair.newer.name}`))
-      : initial ? h('div', { class: 'picked-pair' }, h('p', {}, `v1　${initial.name}`)) : drop,
+      : initial ? h('div', { class: 'picked-pair' }, h('p', {}, `v${series ? latest + 1 : 1}　${initial.name}`)) : drop,
     (series || pair) ? h('label', { class: 'field' }, '版本标题（可选）', labelField) : null,
     message,
     h('div', { class: 'dialog-footer' }, cancel, save),
@@ -211,6 +211,6 @@ export function openSeriesDialog({ pair, initial, series, onSaved }) {
   dialog.oncancel = (event) => { if (saving) event.preventDefault(); };
   dialog.replaceChildren(form);
   dialog.showModal();
-  if (series) drop.querySelector('button').focus();
-  else titleField.focus();
+  if (series && !initial) drop.querySelector('button').focus();
+  else (series ? labelField : titleField).focus();
 }

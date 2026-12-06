@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { reportFilename } from '../shared/documents.mjs';
 import { createHistoryStore, RequestError } from './history.mjs';
+import { BRIDGE_BODY_LIMIT, BRIDGE_PATH, BRIDGE_VERSION, DEFAULT_LUMEN_PORT, bridgeHealth, createLumenBridge } from './lumen-bridge.mjs';
 
 const HOST = '127.0.0.1';
 const APP_ID = 'textcompare-local-v1';
@@ -49,27 +50,27 @@ function sendMarkdown(response, filename, markdown) {
   });
 }
 
-async function body(request, origin) {
+async function body(request, origin, limit = MAX_REQUEST_BYTES) {
   if (request.headers.origin && request.headers.origin !== origin) {
     throw new RequestError(403, '请在文本对比页面中提交。');
   }
-  if (request.headers['content-type']?.split(';')[0] !== 'application/json') {
+  if (request.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') {
     throw new RequestError(415, '请求格式不正确。');
   }
   const tooLarge = () => new RequestError(413, '文件太大，单份文件上限为 5 MB。');
-  if (Number(request.headers['content-length']) > MAX_REQUEST_BYTES) throw tooLarge();
+  if (Number(request.headers['content-length']) > limit) throw tooLarge();
   const chunks = [];
   let length = 0;
   for await (const chunk of request.iterator({ destroyOnReturn: false })) {
     length += chunk.length;
-    if (length > MAX_REQUEST_BYTES) {
+    if (length > limit) {
       request.resume();
       throw tooLarge();
     }
     chunks.push(chunk);
   }
   try {
-    const value = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    const value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)));
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error();
     return value;
   } catch {
@@ -77,12 +78,44 @@ async function body(request, origin) {
   }
 }
 
-async function serveAPI(request, response, url, store) {
+async function serveAPI(request, response, url, store, lumen) {
   const path = url.pathname;
   const method = request.method;
   if (request.headers['sec-fetch-site'] === 'cross-site') throw new RequestError(403, '请从本机打开文本对比。');
 
-  if (path === '/api/health' && method === 'GET') return json(response, 200, { app: APP_ID, storageApi: STORAGE_API });
+  if (path === '/api/health' && method === 'GET') {
+    return json(response, 200, { app: APP_ID, storageApi: STORAGE_API, markdownBridge: BRIDGE_VERSION });
+  }
+  if (path === `${BRIDGE_PATH}/health` && method === 'GET') return json(response, 200, bridgeHealth('textcompare'));
+  if (path === `${BRIDGE_PATH}/import` && method === 'POST') {
+    if (request.headers.origin) throw new RequestError(403, '请从 Lumen 的本机服务发送。');
+    const result = await lumen.importDocument(await body(request, url.origin, BRIDGE_BODY_LIMIT), url.origin);
+    return json(response, result.status, result.payload);
+  }
+  const lumenDraft = path.match(/^\/api\/lumen\/inbox\/([a-f0-9-]+)$/);
+  if (lumenDraft && method === 'GET') return json(response, 200, await lumen.importedDocument(lumenDraft[1]));
+  if (path === `${BRIDGE_PATH}/return` && method === 'POST') {
+    if (request.headers.origin) throw new RequestError(403, '请从 Lumen 的本机服务回传。');
+    const input = await body(request, url.origin, BRIDGE_BODY_LIMIT);
+    const result = await lumen.returnDocument(input, request.headers.authorization, url.origin);
+    return json(response, result.status, result.payload);
+  }
+  if (path === '/api/lumen/transfers' && method === 'POST') {
+    const result = await lumen.send(await body(request, url.origin, BRIDGE_BODY_LIMIT), url.origin);
+    return json(response, result.confirmed ? 201 : 202, result);
+  }
+  const lumenTransfer = path.match(/^\/api\/lumen\/transfers\/([a-f0-9-]+)(?:\/([a-f0-9-]+|retry))?$/);
+  if (lumenTransfer) {
+    const [, transferId, target] = lumenTransfer;
+    if (target !== 'retry' && method === 'GET') {
+      return json(response, 200, await lumen.comparison(transferId, target));
+    }
+    if (target === 'retry' && method === 'POST') {
+      await body(request, url.origin);
+      const result = await lumen.retry(transferId, url.origin);
+      return json(response, result.confirmed ? 200 : 202, result);
+    }
+  }
   if (path === '/api/storage') {
     if (method === 'GET') return json(response, 200, await store.storage());
     if (method === 'POST') {
@@ -147,12 +180,12 @@ async function serveAPI(request, response, url, store) {
   throw new RequestError(404, '找不到这个页面。');
 }
 
-async function handle(request, response, port, store) {
+async function handle(request, response, port, store, lumen) {
   const authority = `${HOST}:${port}`;
   if (request.headers.host !== authority) throw new RequestError(403, '请使用本机地址打开文本对比。');
   const url = new URL(request.url, `http://${authority}`);
   if (url.host !== authority) throw new RequestError(400, '地址不正确。');
-  if (url.pathname.startsWith('/api/')) return serveAPI(request, response, url, store);
+  if (url.pathname.startsWith('/api/')) return serveAPI(request, response, url, store, lumen);
   if (request.method !== 'GET' && request.method !== 'HEAD') throw new RequestError(405, '请求方式不支持。');
 
   const file = url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
@@ -171,11 +204,16 @@ async function handle(request, response, port, store) {
   send(response, 200, TYPES[file.slice(file.lastIndexOf('.'))], request.method === 'HEAD' ? undefined : content);
 }
 
-export async function startService({ port = Number(process.env.TEXTCOMPARE_PORT || 4387), dataDirectory = defaultDataDirectory() } = {}) {
+export async function startService({
+  port = Number(process.env.TEXTCOMPARE_PORT || 4387), dataDirectory = defaultDataDirectory(),
+  lumenPort = Number(process.env.TEXTCOMPARE_LUMEN_PORT || DEFAULT_LUMEN_PORT), openInDesktop,
+} = {}) {
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('TEXTCOMPARE_PORT 需要是有效的端口号。');
+  if (!Number.isInteger(lumenPort) || lumenPort < 1 || lumenPort > 65535) throw new Error('TEXTCOMPARE_LUMEN_PORT 需要是有效的端口号。');
   const store = createHistoryStore(dataDirectory);
+  const lumen = createLumenBridge({ dataDirectory, lumenPort, history: store, openInDesktop });
   const server = createServer((request, response) => {
-    handle(request, response, server.address().port, store).catch((error) => {
+    handle(request, response, server.address().port, store, lumen).catch((error) => {
       if (response.destroyed) return;
       if (!(error instanceof RequestError)) console.error(error);
       json(response, error.status || 500, { error: error.status ? error.message : '暂时无法读写本机数据，请重试。' });
@@ -202,7 +240,7 @@ export async function startService({ port = Number(process.env.TEXTCOMPARE_PORT 
       // The existing listener is unavailable or belongs to a different application.
     }
     if (running?.app === APP_ID) {
-      if (running.storageApi === STORAGE_API) return { url, server: null };
+      if (running.storageApi === STORAGE_API && running.markdownBridge === BRIDGE_VERSION) return { url, server: null };
       throw new Error('本机已有一个旧版文本对比服务，请先结束它再打开新版。');
     }
     throw new Error(`本机端口 ${port} 已被其他程序占用。`);
