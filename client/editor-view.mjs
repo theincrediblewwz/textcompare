@@ -381,6 +381,7 @@ export function writingView(record, actions) {
               }
             },
             typeset: livePreview.typeset,
+            renderBody: livePreview.body,
             startLine: activeLine,
           });
         } else if (!mindMap) {
@@ -393,6 +394,7 @@ export function writingView(record, actions) {
             onDelete: deleteBranch,
             onUndo: undoBranch,
             renderBody: livePreview.body,
+            renderHeading: livePreview.heading,
           });
           mapPane.append(mindMap.element);
         }

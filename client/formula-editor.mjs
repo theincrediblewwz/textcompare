@@ -101,6 +101,7 @@ export function formulaEditor(parent, typeset) {
             const position = getPos();
             if (position === undefined || latex === opened.attrs.latex) return;
             const attributes = { ...opened.attrs, latex };
+            if (!display && !attributes.delimiter) attributes.delimiter = '\\(';
             // Keep an edited formula inside a Markdown delimiter even if the new source
             // uses the old closing marker.
             if (!display && attributes.delimiter === '$' && /(?<!\\)\$/.test(latex)) attributes.delimiter = '\\(';

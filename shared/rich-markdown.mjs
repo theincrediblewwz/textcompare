@@ -2,6 +2,7 @@ import { tex } from '@mdit/plugin-tex';
 import MarkdownIt from 'markdown-it';
 import { MarkdownParser, MarkdownSerializer, defaultMarkdownParser, defaultMarkdownSerializer, schema as basic } from 'prosemirror-markdown';
 import { Schema } from 'prosemirror-model';
+import { bareMath } from './bare-math.mjs';
 import { MAX_FILE_BYTES } from './documents.mjs';
 import { lineOffsets, markdownStructure } from './markdown-structure.mjs';
 import { deepHeadings, headingAttributes, headingLevel } from './markdown-headings.mjs';
@@ -41,11 +42,14 @@ const nodes = basic.spec.nodes.update('heading', {
   });
 export const richSchema = new Schema({
   nodes,
-  marks: basic.spec.marks.addToEnd('strike', { parseDOM: [{ tag: 's' }, { tag: 'del' }], toDOM: () => ['s', 0] }),
+  marks: basic.spec.marks
+    .addToEnd('strike', { parseDOM: [{ tag: 's' }, { tag: 'del' }], toDOM: () => ['s', 0] })
+    .addToEnd('literal_script', { inclusive: false, toDOM: () => ['span', { 'data-literal-script': '' }, 0],
+      parseDOM: [{ tag: 'span[data-literal-script]' }] }),
 });
 
 const tokenizer = new MarkdownIt('commonmark', { html: false }).enable(['table', 'strikethrough']).use(deepHeadings)
-  .use(tex, { delimiters: 'all', render: () => '' });
+  .use(tex, { delimiters: 'all', render: () => '' }).use(bareMath);
 tokenizer.core.ruler.after('block', 'rich_blocks', (state) => {
   const result = [];
   let offsets;
@@ -66,6 +70,16 @@ tokenizer.core.ruler.after('block', 'rich_blocks', (state) => {
   }
   state.tokens = result;
 });
+tokenizer.core.ruler.after('bare_math', 'rich_literal_scripts', ({ tokens, Token }) => {
+  for (const block of tokens) {
+    if (block.type !== 'inline') continue;
+    block.children = block.children.flatMap((token) => {
+      if (token.type !== 'text_special' || !/^[_^]$/.test(token.content)) return [token];
+      token.type = 'text';
+      return [new Token('literal_script_open', '', 1), token, new Token('literal_script_close', '', -1)];
+    });
+  }
+});
 
 const mathAttrs = (token) => ({
   latex: token.content.trim(), delimiter: token.markup,
@@ -77,13 +91,25 @@ export const richParser = new MarkdownParser(richSchema, tokenizer, {
   math_inline: { node: 'math_inline', getAttrs: mathAttrs },
   math_block: { node: 'math_block', getAttrs: mathAttrs },
   markdown_table: { node: 'markdown_table', getAttrs: (token) => ({ source: token.content }) },
+  literal_script: { mark: 'literal_script' },
   s: { mark: 'strike' },
 });
 
 export const richSerializer = new MarkdownSerializer({
   ...defaultMarkdownSerializer.nodes,
+  text(state, node) {
+    if (!richSchema.marks.literal_script.isInSet(node.marks)) return defaultMarkdownSerializer.nodes.text(state, node);
+    let from = 0;
+    for (const character of node.text.matchAll(/[_^]/g)) {
+      if (character.index > from) state.text(node.text.slice(from, character.index));
+      state.text(`\\${character[0]}`, false);
+      from = character.index + 1;
+    }
+    if (from < node.text.length) state.text(node.text.slice(from));
+  },
   math_inline(state, { attrs: { latex, delimiter } }) {
-    state.text(delimiter === '\\(' ? `\\(${latex}\\)` : `$${latex}$`, false);
+    if (!delimiter) state.text(latex, false);
+    else state.text(delimiter === '\\(' ? `\\(${latex}\\)` : `$${latex}$`, false);
   },
   math_block(state, node) {
     const { latex, delimiter, compact } = node.attrs;
@@ -103,7 +129,7 @@ export const richSerializer = new MarkdownSerializer({
     state.text(node.attrs.source, false);
     state.closeBlock(node);
   },
-}, { ...defaultMarkdownSerializer.marks, strike: { open: '~~', close: '~~', mixable: true } },
+}, { ...defaultMarkdownSerializer.marks, strike: { open: '~~', close: '~~', mixable: true }, literal_script: { open: '', close: '' } },
 { escapeExtraCharacters: /\$/g });
 
 export function writeRichMarkdown(source, original, draft) {

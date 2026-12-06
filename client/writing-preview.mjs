@@ -70,7 +70,7 @@ export function createWritingPreview(pane, onError) {
   let formulaBatch = [];
   let formulaId = 0;
   const formulaCallbacks = new Map();
-  const bodies = new Map();
+  const nodePreviews = new Map();
   let jump;
   const observer = new IntersectionObserver((observations) => {
     for (const observation of observations) {
@@ -204,9 +204,9 @@ export function createWritingPreview(pane, onError) {
   }
 
   worker.addEventListener('message', ({ data }) => {
-    if (data.type === 'node-body') {
-      bodies.get(data.id)?.(data);
-      bodies.delete(data.id);
+    if (data.type === 'node-markdown') {
+      nodePreviews.get(data.id)?.(data);
+      nodePreviews.delete(data.id);
       return;
     }
     if (data.type === 'formulas') {
@@ -244,23 +244,28 @@ export function createWritingPreview(pane, onError) {
     failed = true;
     for (const resolve of formulaCallbacks.values()) resolve('');
     formulaCallbacks.clear();
-    for (const resolve of bodies.values()) resolve({ failed: true });
-    bodies.clear();
+    for (const resolve of nodePreviews.values()) resolve({ failed: true });
+    nodePreviews.clear();
     onError('暂时无法启动 Markdown 预览。');
   });
+
+  function renderNodeMarkdown(text, references, part) {
+    if (failed) return Promise.resolve({ failed: true });
+    const id = ++formulaId;
+    return new Promise((resolve) => {
+      nodePreviews.set(id, resolve);
+      worker.postMessage({ type: 'node-markdown', id, text, references, part });
+    });
+  }
 
   return {
     place(line) {
       jump = Math.max(0, line - 1);
       restorePosition();
     },
-    body(text, references, part) {
-      if (failed) return Promise.resolve({ failed: true });
-      const id = ++formulaId;
-      return new Promise((resolve) => {
-        bodies.set(id, resolve);
-        worker.postMessage({ type: 'node-body', id, text, references, part });
-      });
+    body: renderNodeMarkdown,
+    heading(text, references) {
+      return renderNodeMarkdown(text, references, null);
     },
     typeset(latex, display) {
       if (failed) return Promise.resolve('');
@@ -302,7 +307,7 @@ export function createWritingPreview(pane, onError) {
       observer.disconnect();
       worker.terminate();
       formulaCallbacks.clear();
-      bodies.clear();
+      nodePreviews.clear();
     },
   };
 }

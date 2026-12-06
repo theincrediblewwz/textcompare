@@ -1,3 +1,4 @@
+import { mayContainMath } from '../shared/bare-math.mjs';
 import { centerOn, fitToBounds } from '../shared/lumen-camera.mjs';
 import { layoutTree } from '../shared/lumen-tree-layout.mjs';
 import { sectionBody } from '../shared/markdown-structure.mjs';
@@ -44,7 +45,7 @@ function pathBetween(parent, children) {
     L ${x},${bottom - bend} Q ${x},${bottom} ${x + bend},${bottom} ${links}`;
 }
 
-export function createMindMap({ onSelect, onEdit, onDelete, onUndo, renderBody }) {
+export function createMindMap({ onSelect, onEdit, onDelete, onUndo, renderBody, renderHeading }) {
   let active = base;
   let graphSource = '';
   let graph;
@@ -179,10 +180,11 @@ export function createMindMap({ onSelect, onEdit, onDelete, onUndo, renderBody }
 
   function mount(node) {
     const { key, title } = node;
+    const headingText = h('span', {}, title);
     const label = h('button', {
       type: 'button', class: 'mind-node-button', 'aria-pressed': String(key === active), title,
       onclick: () => select(key),
-    }, node.level ? h('span', { class: 'heading-level', title: `标题层级 ${node.level}` }, String(node.level)) : null, h('span', {}, title));
+    }, node.level ? h('span', { class: 'heading-level', title: `标题层级 ${node.level}` }, String(node.level)) : null, headingText);
     const children = h('div', { class: 'mind-card-head' }, label);
     if (node.expandable) {
       const closed = collapsed.has(key);
@@ -239,6 +241,11 @@ export function createMindMap({ onSelect, onEdit, onDelete, onUndo, renderBody }
     }
     mounted.set(key, { card, label });
     layout.append(card);
+    if (node.level && mayContainMath(title)) {
+      void renderHeading(title, graph.references).then(({ html }) => {
+        if (html && card.isConnected) headingText.innerHTML = html;
+      });
+    }
     return card;
   }
 

@@ -1,5 +1,6 @@
 import { tex } from '@mdit/plugin-tex';
 import MarkdownIt from 'markdown-it';
+import { bareMath } from './bare-math.mjs';
 import { deepHeadings, headingLevel } from './markdown-headings.mjs';
 
 const blocksPerChunk = 12;
@@ -9,7 +10,7 @@ const blocksOnly = ['normalize', 'block', 'strip_references'];
 function createParser(render) {
   return new MarkdownIt({ html: false, linkify: true }).use(deepHeadings).use(tex, {
     delimiters: 'all', mathFence: true, render,
-  });
+  }).use(bareMath);
 }
 
 function renderMathSource(content, display) {
@@ -25,6 +26,19 @@ export function renderMarkdown(text) {
 
 export function hasMathPreview(html) {
   return html.includes(` ${sourceMarker}>`);
+}
+
+export function createHeadingPreview(render = renderMathSource) {
+  const parser = createParser(render);
+  // A mind-map heading is inside a button, so only show link labels and image descriptions.
+  parser.renderer.rules.link_open = parser.renderer.rules.link_close = () => '';
+  parser.renderer.rules.image = (tokens, index) => parser.utils.escapeHtml(tokens[index].content);
+  return (text, references) => {
+    const environment = { references };
+    const [{ children }] = parser.parseInline(text, environment);
+    if (!children.some((token) => token.type === 'math_inline')) return '';
+    return parser.renderer.renderInline(children, parser.options, environment);
+  };
 }
 
 export function createBlockParser(render = renderMathSource) {

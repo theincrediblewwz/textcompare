@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { EditorState } from 'prosemirror-state';
-import { createPreviewLayout, hasMathPreview, renderMarkdown } from '../shared/markdown-preview.mjs';
+import { createHeadingPreview, createPreviewLayout, hasMathPreview, renderMarkdown } from '../shared/markdown-preview.mjs';
 import { layoutTree } from '../shared/lumen-tree-layout.mjs';
 import { fitToBounds, interpolateViewport, zoomAtPoint } from '../shared/lumen-camera.mjs';
 import { headingAtLine, markdownStructure, removeSection, richSections, sectionBody } from '../shared/markdown-structure.mjs';
@@ -59,6 +59,71 @@ test('formula-heavy previews typeset by requested section and preserve literal d
   assert.ok(rendered.length < 20);
   assert.ok(hasMathPreview(renderMarkdown(piece)));
   assert.equal(hasMathPreview(renderMarkdown('`$currency$`')), false);
+});
+
+test('bare LaTeX is typeset in headings, prose and tables without consuming nearby words', () => {
+  const source = String.raw`## 估计\varphi_s^{(0)}的余项
+
+范数 H_1和H^2，源项F_{j,s}和G_s。 See H_1 and H^2 today.
+
+比较 x≥0、|x|^{1/3}、(x+1)^2、f'(x) 与 \sqrt[3]{8}。
+
+| 估计 | 公式 |
+| --- | --- |
+| 上界 | a \le \frac{x_{i}^{\alpha}}{2} |
+
+已有 \(y^3\) 与 $z_i$。
+`;
+  const formulas = [];
+  const preview = createPreviewLayout((latex) => {
+    const index = formulas.push(latex.trim());
+    return `<math data-formula="${index}"></math>`;
+  }, { headingAnchors: true })(source);
+  assert.equal(formulas.length, 0);
+  const html = preview.render(0);
+  assert.deepEqual(formulas, [String.raw`\varphi_s^{(0)}`, 'H_1', 'H^2', 'F_{j,s}', 'G_s', 'H_1', 'H^2',
+    'x≥0', '|x|^{1/3}', '(x+1)^2', "f'(x)", String.raw`\sqrt[3]{8}`, String.raw`a \le \frac{x_{i}^{\alpha}}{2}`, 'y^3', 'z_i']);
+  assert.match(html, /See <math[^>]*><\/math> and <math[^>]*><\/math> today\./);
+  assert.match(html, /<td><math/);
+});
+
+test('bare math detection skips code, links, paths, identifiers and escaped symbols', () => {
+  const source = [
+    String.raw`snake_case file_1.md H_1.md src/H_1 H\_1 H\^2 \\alpha_x \Users\name`,
+    '[H_1](https://example.com/H_1) ![H^2](sample_1.png) lumen://board?key=H^2',
+    '`H_1` and _TS_',
+    '```tex\nH^2\n```',
+  ].join('\n\n');
+  assert.equal(hasMathPreview(renderMarkdown(source)), false);
+  assert.match(renderMarkdown(source), /<a href="https:\/\/example\.com\/H_1">H_1<\/a>/);
+  const document = richParser.parse(source);
+  document.descendants((node) => assert.notEqual(node.type.name, 'math_inline'));
+});
+
+test('mind-map headings render inline formulas while keeping links and images out of the node button', () => {
+  const heading = createHeadingPreview();
+  const html = heading('估计 H_1、$H^2$ 与 [参考](https://example.com) ![图片](example.png)');
+  assert.equal((html.match(/data-preview-math/g) ?? []).length, 2);
+  assert.match(html, /参考 图片/);
+  assert.doesNotMatch(html, /<(?:a|img)\b/);
+  assert.equal(heading('普通标题与 `H_1`'), '');
+});
+
+test('rich editing preserves bare LaTeX source when editing surrounding text', () => {
+  const source = String.raw`## 估计\varphi_s^{(0)}
+
+范数 H_1 和 H^2。转义 H\_1 和 H\^2。
+`;
+  const original = richParser.parse(source);
+  assert.equal(original.firstChild.lastChild.type.name, 'math_inline');
+  assert.equal(original.lastChild.child(1).attrs.latex, 'H_1');
+  assert.equal(original.lastChild.child(3).attrs.latex, 'H^2');
+  assert.equal(writeRichMarkdown(source, original, original), source);
+  const state = EditorState.create({ schema, doc: original });
+  const changed = state.tr.insertText('常用', original.firstChild.nodeSize + 1).doc;
+  const saved = writeRichMarkdown(source, original, changed);
+  assert.equal(saved, source.replace('范数', '常用范数'));
+  assert.ok(richParser.parse(saved).eq(changed));
 });
 
 test('editing one rich-text block preserves the untouched source markers and spacing', () => {

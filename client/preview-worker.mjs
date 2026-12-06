@@ -1,6 +1,6 @@
 import { renderToString } from 'katex';
 import MarkdownIt from 'markdown-it';
-import { createPreviewLayout } from '../shared/markdown-preview.mjs';
+import { createHeadingPreview, createPreviewLayout } from '../shared/markdown-preview.mjs';
 
 function cachedHtml(characterLimit) {
   const entries = new Map();
@@ -43,6 +43,7 @@ function renderMath(content, displayMode) {
 
 const prepare = createPreviewLayout(renderMath, { headingAnchors: true });
 const prepareBody = createPreviewLayout(renderMath);
+const renderHeading = createHeadingPreview(renderMath);
 const bodyPlans = new Map();
 let current;
 
@@ -53,10 +54,15 @@ self.addEventListener('message', ({ data }) => {
     self.postMessage({ type: 'formulas', formulas });
     return;
   }
-  if (type === 'node-body') {
+  if (type === 'node-markdown') {
     const { id, text, references, part } = data;
     try {
       const key = JSON.stringify([text, references]);
+      if (part === null) {
+        const html = chunkHtml('heading:' + key, () => renderHeading(text, references));
+        self.postMessage({ type, id, html });
+        return;
+      }
       let plan = bodyPlans.get(key);
       if (!plan) {
         plan = prepareBody(text, references);

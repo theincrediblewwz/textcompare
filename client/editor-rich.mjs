@@ -3,7 +3,7 @@ import { setBlockType } from 'prosemirror-commands';
 import { inputRules, textblockTypeInputRule } from 'prosemirror-inputrules';
 import { EditorState, Selection, TextSelection } from 'prosemirror-state';
 import { Decoration, DecorationSet, EditorView } from 'prosemirror-view';
-import { renderMarkdown } from '../shared/markdown-preview.mjs';
+import { hasMathPreview, renderMarkdown } from '../shared/markdown-preview.mjs';
 import { numericHeading } from '../shared/markdown-headings.mjs';
 import { richParser, richSchema, writeRichMarkdown } from '../shared/rich-markdown.mjs';
 import { lineOffsets, markdownStructure, richSections } from '../shared/markdown-structure.mjs';
@@ -11,7 +11,7 @@ import { formulaEditor } from './formula-editor.mjs';
 import { richToolbar } from './rich-toolbar.mjs';
 import { h } from './ui.mjs';
 
-export function createRichEditor(parent, source, { onInput, onPosition, onToggleHeading, onHeadingLevel, typeset, startLine = 1 }) {
+export function createRichEditor(parent, source, { onInput, onPosition, onToggleHeading, onHeadingLevel, typeset, renderBody, startLine = 1 }) {
   const structure = markdownStructure(source);
   const editorSections = richSections(source, structure);
   const formula = formulaEditor(parent, typeset);
@@ -102,7 +102,13 @@ export function createRichEditor(parent, source, { onInput, onPosition, onToggle
 
   function tables(node) {
     const dom = h('div', { class: 'rich-table', contenteditable: 'false', title: '可在分栏中编辑表格源码' });
-    dom.innerHTML = renderMarkdown(node.attrs.source);
+    const html = renderMarkdown(node.attrs.source);
+    dom.innerHTML = html;
+    if (hasMathPreview(html)) {
+      void renderBody(node.attrs.source, structure.references, 0).then((result) => {
+        if (!result.failed && dom.isConnected) dom.innerHTML = result.html;
+      });
+    }
     return { dom, ignoreMutation: () => true };
   }
 
