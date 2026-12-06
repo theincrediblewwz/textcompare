@@ -14,6 +14,8 @@ const VERSION_NAME = /^v\d{6}$/;
 const EDITION_META = '.textcompare';
 const VERSION_KEY = (number) => `v${String(number).padStart(6, '0')}`;
 const CHECKPOINTS = 5;
+const FINDER_PREVIEW_LIMIT = 5;
+const FINDER_PREVIEW_NAME = new RegExp(`^v\\d{6}-.+ \\(${SERIES_ID.source.slice(1, -1)}\\)\\.[^.]+$`);
 export const readJSON = async (path) => JSON.parse(await readFile(path, 'utf8'));
 export const writeJSON = (path, value) => writeFile(path, JSON.stringify(value), { mode: 0o600 });
 
@@ -167,6 +169,32 @@ export async function readSource(directory, version, versions) {
     if (attempt === 0) versions = await readVersions(directory);
   }
   throw new RequestError(409, `无法从本机的版本快照与差异记录还原 v${version.number}。`);
+}
+
+export async function sourceForFinder(series, version, versions, cache) {
+  const original = originalPath(series.directory, version);
+  const saved = await statIfPresent(original);
+  if (saved?.isFile()) return { path: original, temporary: false };
+  if (saved) throw new RequestError(409, '这个版本的原文路径不是文件。');
+
+  const text = await readSource(series.directory, version, versions);
+  await mkdir(cache, { recursive: true, mode: 0o700 });
+  const suffix = extname(original);
+  const name = `${basename(original, suffix)} (${series.id})${suffix}`;
+  const path = join(cache, name);
+  await writeAtomically(path, text);
+
+  const previews = (await readdir(cache, { withFileTypes: true })).filter((entry) =>
+    entry.isFile() && entry.name !== name && FINDER_PREVIEW_NAME.test(entry.name));
+  if (previews.length >= FINDER_PREVIEW_LIMIT) {
+    const previous = await Promise.all(previews.map(async ({ name }) => {
+      const path = join(cache, name);
+      return { path, touched: (await statIfPresent(path))?.mtimeMs ?? 0 };
+    }));
+    previous.sort((a, b) => b.touched - a.touched);
+    await Promise.allSettled(previous.slice(FINDER_PREVIEW_LIMIT - 1).map(({ path }) => rm(path, { force: true })));
+  }
+  return { path, temporary: true };
 }
 
 export async function compactVersionSources(directory, versions, signal) {

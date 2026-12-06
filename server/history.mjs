@@ -7,7 +7,7 @@ import { compareDocuments, reportMarkdown } from '../shared/comparison.mjs';
 import { DOCUMENT_EXTENSIONS, MAX_FILE_BYTES, documentTitle, reportFilename } from '../shared/documents.mjs';
 import {
   RequestError, SERIES_ID, commitSnapshot, compactVersionSources, copyLibrary, createSeriesFolder, findSeries,
-  importLegacyLibrary, readChanges, readJSON, readReport, readSource, readVersions, writeJSON, writeUniqueFile,
+  importLegacyLibrary, readChanges, readJSON, readReport, readSource, readVersions, sourceForFinder, writeJSON, writeUniqueFile,
   writeVersionDeletion,
 } from './library-files.mjs';
 
@@ -214,6 +214,15 @@ export function createHistoryStore(dataDirectory) {
     return readDocument(series.directory, version, orderedVersions(series));
   }
 
+  function revealVersion(id, number, reveal) {
+    return serialize(async () => {
+      const { series, version } = await readVersion(id, number);
+      const file = await sourceForFinder(series, version, orderedVersions(series), join(dataDirectory, '.finder-preview'));
+      await reveal(file.path);
+      return file;
+    });
+  }
+
   async function versionSources({ series, version, previous }) {
     const versions = orderedVersions(series);
     const [older, newer] = await Promise.all([
@@ -344,7 +353,7 @@ export function createHistoryStore(dataDirectory) {
   }
 
   return {
-    storage, compactLibrary, changeDirectory, list, create, getSeries, append, setVersionDeleted, getVersion, source,
+    storage, compactLibrary, changeDirectory, list, create, getSeries, append, setVersionDeleted, getVersion, source, revealVersion,
     sources: async (id, number) => versionSources(await readVersion(id, number)),
     markdown: async (id, number) => (await reportDownload(id, number)).markdown,
     reportDownload, exportVersion, exportDocument,

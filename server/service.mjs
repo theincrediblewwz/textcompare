@@ -15,7 +15,7 @@ import { BRIDGE_BODY_LIMIT, BRIDGE_PATH, BRIDGE_VERSION, bridgeHealth, createLum
 const HOST = '127.0.0.1';
 const DEFAULT_PORT = 4387;
 const APP_ID = 'textcompare-local-v1';
-const STORAGE_API = 6;
+const STORAGE_API = 7;
 const runFile = promisify(execFile);
 const WEB_ROOT = fileURLToPath(new URL('../build/web/', import.meta.url));
 const MAX_REQUEST_BYTES = 64 * 1024 * 1024;
@@ -177,7 +177,7 @@ async function serveAPI(request, response, url, store, lumen, drafts, health) {
     return json(response, 200, await store.exportDocument(documentExport[1], await body(request, url.origin)));
   }
 
-  const version = path.match(/^\/api\/series\/([a-f0-9-]+)\/versions\/(\d+)(?:\/(sources|document|report\.md|source\.md|export|trash|restore))?$/);
+  const version = path.match(/^\/api\/series\/([a-f0-9-]+)\/versions\/(\d+)(?:\/(sources|document|report\.md|source\.md|export|trash|restore|reveal))?$/);
   if (method === 'POST' && (version?.[3] === 'trash' || version?.[3] === 'restore')) {
     const [, id, rawNumber, action] = version;
     await body(request, url.origin, 512);
@@ -186,6 +186,18 @@ async function serveAPI(request, response, url, store, lumen, drafts, health) {
   if (version?.[3] === 'export' && method === 'POST') {
     await body(request, url.origin);
     return json(response, 200, await store.exportVersion(version[1], Number(version[2])));
+  }
+  if (version?.[3] === 'reveal' && method === 'POST') {
+    await body(request, url.origin, 512);
+    if (process.platform !== 'darwin') throw new RequestError(400, '在 Finder 中显示需要 macOS。');
+    const { temporary } = await store.revealVersion(version[1], Number(version[2]), async (path) => {
+      try {
+        await runFile('/usr/bin/open', ['-R', path], { timeout: 5000 });
+      } catch {
+        throw new RequestError(409, '无法在 Finder 中显示这个版本。请检查数据文件夹是否可用。');
+      }
+    });
+    return json(response, 200, { temporary });
   }
   if (version && method === 'GET') {
     const [, id, rawNumber, action] = version;

@@ -43,6 +43,35 @@ test('five checkpoints rebalance while all 200 versions remain byte-for-byte rea
   assert.match((await reopened.reportDownload(id, 43)).markdown, /v42 → v43/);
 });
 
+test('Finder selects stored snapshots and keeps at most five byte-exact restored previews', async (t) => {
+  const { data, store } = await makeStore(t);
+  const { id, directory } = await store.create({ first: doc(1) });
+  for (let number = 2; number <= 15; number++) {
+    await store.append(id, { baseVersion: number - 1, document: doc(number) });
+  }
+  const checkpoints = [3, 6, 9, 12, 15];
+  const select = (number) => {
+    let selected;
+    return store.revealVersion(id, number, async (path) => {
+      selected = path;
+      assert.equal(await readFile(path, 'utf8'), doc(number).text);
+    }).then((file) => {
+      assert.equal(file.path, selected);
+      return file;
+    });
+  };
+  const saved = await select(15);
+  assert.equal(saved.temporary, false);
+  assert.match(saved.path.slice(directory.length), /^\/Versions\/v000015-/);
+  const previews = await Promise.all([1, 2, 4, 5, 7, 8].map(select));
+  assert.ok(previews.every(({ temporary }) => temporary));
+  assert.equal(await readFile(previews.at(-1).path, 'utf8'), doc(8).text);
+  assert.equal((await readdir(join(data, '.finder-preview'))).length, 5);
+  assert.deepEqual(await checkpointNumbers(directory), checkpoints);
+  await store.setVersionDeleted(id, 8, true);
+  await assert.rejects(select(8), { status: 404 });
+});
+
 test('legacy full files are removed only after the saved deltas can reconstruct them', async (t) => {
   const { data, store } = await makeStore(t);
   const { id, directory } = await store.create({ first: doc(1), title: '旧论文' });

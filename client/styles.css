@@ -160,7 +160,8 @@ h3 { font-size: 16px; }
 .file-symbol img { width: 29px; height: 29px; opacity: .62; }
 .file-info { min-width: 0; flex: 1; display: grid; gap: 2px; }
 .file-info strong { font-size: 15px; }
-.filename { color: var(--muted); font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.filename, .file-version { color: var(--muted); font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-version { font-size: 12px; }
 .populated .filename { color: var(--ink); font-size: 16px; }
 .file-actions { display: flex; align-items: center; gap: 10px; }
 .file-actions .button-link { padding-inline: 5px; }
@@ -565,8 +566,10 @@ h3 { font-size: 16px; }
   background: var(--white); box-shadow: 0 5px 18px #2338522b;
 }
 .version-menu:popover-open { display: grid; }
-.version-menu button { border: 0; border-radius: 4px; padding: 7px 10px; background: none; color: var(--red); text-align: start; }
-.version-menu button:enabled:is(:hover, :focus-visible) { background: var(--red-light); outline-offset: -2px; }
+.version-menu button { border: 0; border-radius: 4px; padding: 7px 10px; background: none; color: var(--ink); text-align: start; }
+.version-menu button:enabled:is(:hover, :focus-visible) { background: var(--blue-light); outline-offset: -2px; }
+.version-menu .danger { color: var(--red); }
+.version-menu .danger:enabled:is(:hover, :focus-visible) { background: var(--red-light); }
 .version-menu button:disabled, .version-menu p { color: var(--muted); }
 .version-menu p { padding: 0 10px 5px; font-size: 12px; }
 .timeline-dot { display: inline-block; width: 8px; height: 8px; margin: 9px 0 0 2px; border-radius: 50%; background: #d4e5ff; z-index: 1; }
@@ -596,9 +599,19 @@ h3 { font-size: 16px; }
 .picked-pair { display: grid; gap: 5px; padding: 10px 13px; background: var(--pane); border-radius: var(--radius); font-size: 14px; overflow-wrap: anywhere; }
 .dialog-footer { display: flex; justify-content: flex-end; gap: 8px; }
 .dialog-error { margin: 0; }
+.version-picker-pages, .version-picker-pages form { display: flex; align-items: center; gap: 8px; }
+.version-picker-pages { justify-content: space-between; }
+.version-picker-pages form { color: var(--muted); font-size: 13px; }
+.version-picker-pages input[type=number] { width: 53px; padding: 6px 5px; text-align: center; }
 .deleted-version-list { display: grid; gap: 6px; max-height: 50vh; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
 .deleted-version-list li { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px; border-radius: 6px; background: var(--pane); overflow-wrap: anywhere; }
 .deleted-version-list .button { flex: none; }
+
+@media (max-width: 1100px) {
+  .file-slot { flex-wrap: wrap; }
+  .file-actions { flex-basis: 100%; flex-wrap: wrap; }
+  .history-document-heading { flex-wrap: wrap; }
+}
 
 @media (max-width: 800px) {
   :root { --app-header-height: 61px; }

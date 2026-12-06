@@ -73,25 +73,34 @@ function openVersionDialog(series, onChanged, target) {
   close.focus();
 }
 
-function versionMenu(series, onChanged) {
+function versionMenu(series, onChanged, choose, reveal) {
   let target;
   const canDelete = series.versions.length > 1;
-  const remove = h('button', {
-    type: 'button', role: 'menuitem', disabled: !canDelete,
+  const item = (label, run, attrs = {}) => h('button', {
+    type: 'button', role: 'menuitem', ...attrs,
     onclick: () => {
       menu.hidePopover();
-      openVersionDialog(series, onChanged, target);
+      run(target);
     },
-  }, '删除版本');
+  }, label);
+  const oldSlot = item('用作旧版', (version) => choose('older', version));
+  const newSlot = item('用作新版', (version) => choose('newer', version));
+  const finder = item('在 Finder 中显示', reveal);
+  const remove = item('删除版本', (version) => openVersionDialog(series, onChanged, version),
+    { class: 'danger', disabled: !canDelete });
+  const hint = canDelete ? null : h('p', {}, '至少保留一个版本');
   const menu = h('div', { class: 'version-menu', popover: 'auto', role: 'menu', 'aria-label': '版本操作' },
-    remove, canDelete ? null : h('p', {}, '至少保留一个版本'));
+    oldSlot, newSlot, finder, remove, hint);
 
-  function open(event, version) {
+  function open(event, version, compareOnly = false) {
     event.preventDefault();
     if (!menu.showPopover) {
-      if (canDelete) openVersionDialog(series, onChanged, version);
+      if (!compareOnly && canDelete) openVersionDialog(series, onChanged, version);
       return;
     }
+    finder.hidden = remove.hidden = compareOnly;
+    if (hint) hint.hidden = compareOnly;
+    menu.setAttribute('aria-label', compareOnly ? '加入对比' : '版本操作');
     const bounds = event.currentTarget.getBoundingClientRect();
     const atPointer = event.type === 'contextmenu' && (event.clientX || event.clientY);
     const x = atPointer ? event.clientX : bounds.right;
@@ -100,14 +109,13 @@ function versionMenu(series, onChanged) {
     if (!menu.matches(':popover-open')) menu.showPopover();
     menu.style.left = `${Math.max(6, Math.min(x, innerWidth - menu.offsetWidth - 6))}px`;
     menu.style.top = `${Math.max(6, Math.min(y, innerHeight - menu.offsetHeight - 6))}px`;
-    if (canDelete) remove.focus({ preventScroll: true });
+    oldSlot.focus({ preventScroll: true });
   }
 
   return { menu, open };
 }
 
-function historyTimeline(series, version, page, actions) {
-  const { menu, open } = versionMenu(series, actions.changed);
+function historyTimeline(series, version, page, actions, open) {
   const renderEntry = (entry) => h('li', { class: 'version-row', oncontextmenu: (event) => open(event, entry) },
     h('a', {
       href: historyLink(series.id, entry.number),
@@ -163,7 +171,7 @@ function historyTimeline(series, version, page, actions) {
       series.deletedVersions?.length
         ? action(`已删除 (${series.deletedVersions.length})`, () => openVersionDialog(series, actions.changed), { kind: 'link' })
         : null),
-    pager, scroll, menu,
+    pager, scroll,
   );
 }
 
@@ -193,6 +201,24 @@ export function historyView(state, actions) {
     notice.classList.toggle('error', failed);
     notice.hidden = false;
   }
+  async function chooseVersion(slot, target) {
+    try {
+      await actions.useVersion(slot, series, target.number);
+    } catch (error) {
+      showNotice(error.message, true);
+    }
+  }
+
+  async function revealVersion(target) {
+    try {
+      const { temporary } = await api(`${versionPath(series.id, target.number)}/reveal`, {});
+      showNotice(`已在 Finder 中显示 v${target.number} 的${temporary ? '临时还原文件' : '原文'}。`);
+    } catch (error) {
+      showNotice(error.message, true);
+    }
+  }
+
+  const { menu, open } = versionMenu(series, actions.changed, chooseVersion, revealVersion);
   const name = list.length === 1 ? h('h1', {}, series.title) : h('h1', {},
     h('select', {
       class: 'series-select', 'aria-label': '选择文档系列',
@@ -222,7 +248,7 @@ export function historyView(state, actions) {
       ),
     ),
     h('div', { class: 'history-layout' },
-      historyTimeline(series, version, page, actions),
+      historyTimeline(series, version, page, actions, open),
       h('article', { class: 'history-document' },
         h('header', { class: 'history-document-heading' },
           h('div', { class: 'history-document-title' },
@@ -235,6 +261,17 @@ export function historyView(state, actions) {
           ),
           h('div', { class: 'actions' },
             h('a', { class: 'button button-secondary', href: editorLink(series.id, version.number) }, '打开编辑器'),
+            h('button', { type: 'button', class: 'button button-secondary', 'aria-haspopup': 'menu',
+              onclick: (event) => open(event, version, true) }, '加入对比'),
+            action('在 Finder 中显示', async (event) => {
+              const button = event.currentTarget;
+              button.disabled = true;
+              try {
+                await revealVersion(version);
+              } finally {
+                button.disabled = false;
+              }
+            }, { symbol: 'folder2-open' }),
             report
             ? action('导出 Markdown', async (event) => {
                 const button = event.currentTarget;
@@ -252,9 +289,10 @@ export function historyView(state, actions) {
         ),
         notice,
         report ? reportBody(report) : h('p', { class: 'muted' }, '这是本系列的初始版本，后续版本会以它为起点。'),
-        report ? action('对照原文', () => actions.compare(series.id, version.number), { kind: 'link' }) : null,
+        report ? action('对照原文', () => actions.compare(series, version.number), { kind: 'link' }) : null,
       ),
     ),
+    menu,
   );
 }
 

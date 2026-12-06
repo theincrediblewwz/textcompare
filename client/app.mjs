@@ -6,6 +6,7 @@ import { lumenReview } from './lumen-view.mjs';
 import { counts, exportReport, exportSeriesReport, reportView } from './report-view.mjs';
 import { settingsView } from './settings-view.mjs';
 import { action, api, bindDropTarget, dropFile, emptyState, fileInput, h, hasFiles, icon, readDocument, showStatus } from './ui.mjs';
+import { openVersionPicker } from './version-picker.mjs';
 
 if (new URLSearchParams(location.search).get('window') === 'mac') {
   document.documentElement.classList.add('mac-window');
@@ -14,8 +15,7 @@ if (new URLSearchParams(location.search).get('window') === 'mac') {
 const workspace = document.getElementById('workspace');
 const editorNav = document.getElementById('nav-editor');
 const editorLocationPath = '/api/editor-location';
-const olderRole = '旧版';
-const newerRole = '新版';
+const compareLabels = { older: '旧版', newer: '新版' };
 const pageSize = 400;
 const files = { older: null, newer: null };
 const fileReads = { older: 0, newer: 0 };
@@ -65,12 +65,20 @@ function refreshComparison() {
   render();
 }
 
+const versionLabel = ({ title, number }) => `${title} · v${number}`;
+
 worker.addEventListener('message', ({ data }) => {
   if (data.id !== comparisonRequest) return;
   pending = false;
   comparison = data.comparison;
   if (data.error) error = data.error;
-  if (comparison) showStatus(counts(comparison.report));
+  if (comparison) {
+    for (const slot of ['older', 'newer']) {
+      const file = files[slot];
+      if (file.history) comparison.report[slot] = `${versionLabel(file.history)} · ${file.name}`;
+    }
+    showStatus(counts(comparison.report));
+  }
   if (route().page === 'compare' || route().page === 'report') render();
 });
 worker.addEventListener('error', () => {
@@ -78,20 +86,42 @@ worker.addEventListener('error', () => {
   announceError('暂时无法启动文本对比。请重新打开页面再试。');
 });
 
+function setCompareFile(slot, document) {
+  files[slot] = document;
+  savedRevision = undefined;
+  reportMessage = undefined;
+  if (slot === 'newer') promoted = false;
+  error = '';
+  refreshComparison();
+}
+
 async function loadFile(slot, file) {
   const ticket = ++fileReads[slot];
   try {
     const document = await readDocument(file);
     if (ticket !== fileReads[slot]) return;
-    files[slot] = document;
-    savedRevision = undefined;
-    reportMessage = undefined;
-    if (slot === 'newer') promoted = false;
-    error = '';
-    refreshComparison();
+    setCompareFile(slot, document);
   } catch (failure) {
     if (ticket === fileReads[slot]) announceError(failure.message);
   }
+}
+
+async function useVersionForCompare(slot, series, number, signal) {
+  const requestedHash = location.hash;
+  const ticket = ++fileReads[slot];
+  const document = await api(`${versionPath(series.id, number)}/document`, undefined, { signal });
+  if (signal?.aborted || ticket !== fileReads[slot] || requestedHash !== location.hash) return;
+  const history = { id: series.id, title: series.title, number };
+  location.hash = '#compare';
+  setCompareFile(slot, { ...document, history });
+  showStatus(`已将 ${versionLabel(history)} 用作${compareLabels[slot]}。`);
+}
+
+function chooseCompareVersion(slot) {
+  const other = files[slot === 'older' ? 'newer' : 'older'];
+  const preferred = files[slot]?.history ?? { id: other?.history?.id };
+  openVersionPicker(compareLabels[slot], preferred,
+    (series, number, signal) => useVersionForCompare(slot, series, number, signal));
 }
 
 function promoteNewer() {
@@ -156,11 +186,13 @@ function fileSlot(slot, label) {
       h('strong', {}, label),
       h('span', { class: 'filename', title: file?.name },
         file?.name ?? (promoted && slot === 'newer' ? '拖入下一版 Markdown' : '拖入 Markdown 文件')),
+      file?.history ? h('span', { class: 'file-version', title: versionLabel(file.history) }, versionLabel(file.history)) : null,
     ),
     h('div', { class: 'file-actions' },
       movable ? action('移到左侧', promoteNewer, { kind: 'small', symbol: 'arrow-left', title: '也可以把新版文件拖到旧版区域' }) : null,
       file ? action('编辑', () => startDraft(file, slot), { kind: 'link', title: `打开${label}编辑器` }) : null,
-      action(file ? '更换' : '选择文件', () => picker.click(), { kind: 'link' }),
+      action(file ? '更换文件' : '选择文件', () => picker.click(), { kind: 'link' }),
+      action('从版本历史选择', () => chooseCompareVersion(slot), { kind: 'link' }),
       picker,
     ),
   );
@@ -187,7 +219,7 @@ function diffSurface() {
       : files.older ? '等待新版文件'
         : files.newer ? '等待旧版文件' : '放入两份文件开始对比';
     const message = pending ? ''
-      : files.older || files.newer ? '拖入另一份文件后，差异会显示在这里。' : '将旧版和新版分别拖到上方，也可以点选文件。';
+      : files.older || files.newer ? '选好另一侧后，差异会显示在这里。' : '拖入文件，或分别从版本历史选择旧版和新版。';
     return h('div', { class: 'diff-surface diff-empty' },
       pending ? h('p', { role: 'status', class: 'muted' }, title) : emptyState('files', title, message));
   }
@@ -229,7 +261,7 @@ function compareView() {
         action('导出 Markdown', exportCurrentReport, { kind: 'primary', symbol: 'download', disabled: !report }),
       ),
     ),
-    h('div', { class: 'file-slots' }, fileSlot('older', olderRole), fileSlot('newer', newerRole)),
+    h('div', { class: 'file-slots' }, fileSlot('older', compareLabels.older), fileSlot('newer', compareLabels.newer)),
     error ? h('p', { class: 'notice error', role: 'alert' }, error) : null,
     reportMessage ? h('p', { class: `notice${reportMessage.failed ? ' error' : ''}`, role: 'status' }, reportMessage.text) : null,
     report?.coarse ? h('p', { class: 'notice' }, '改动较多，部分内容按整段展示。') : null,
@@ -280,16 +312,17 @@ function afterVersionChange({ id, number }, removed) {
   void loadHistory(false, true);
 }
 
-async function compareVersion(id, number) {
+async function compareVersion({ id, title }, number) {
   const requestedHash = location.hash;
+  const olderTicket = ++fileReads.older;
+  const newerTicket = ++fileReads.newer;
+  const current = () => requestedHash === location.hash && olderTicket === fileReads.older && newerTicket === fileReads.newer;
   try {
     const path = versionPath(id, number);
     const [sources, version] = await Promise.all([api(`${path}/sources`), api(path)]);
-    if (requestedHash !== location.hash) return;
-    fileReads.older++;
-    fileReads.newer++;
-    files.older = sources.older;
-    files.newer = sources.newer;
+    if (!current()) return;
+    files.older = sources.older && { ...sources.older, history: { id, title, number: version.report?.baseVersion ?? number - 1 } };
+    files.newer = { ...sources.newer, history: { id, title, number } };
     savedRevision = { id, number, report: version.report };
     reportMessage = undefined;
     error = '';
@@ -297,6 +330,7 @@ async function compareVersion(id, number) {
     location.hash = '#compare';
     refreshComparison();
   } catch (failure) {
+    if (!current()) return;
     historyState = { error: failure.message };
     render();
   }
@@ -470,13 +504,9 @@ async function loadWriting(current, resumeLast = true) {
       },
       apply: (document) => {
         fileReads[record.compareSlot]++;
-        files[record.compareSlot] = document;
-        savedRevision = undefined;
-        reportMessage = undefined;
-        error = '';
         promoted = false;
         location.hash = '#compare';
-        refreshComparison();
+        setCompareFile(record.compareSlot, document);
       },
       save: async (draft) => {
         if (!record.id) {
@@ -534,6 +564,7 @@ function render() {
       create: () => openSeriesDialog({ onSaved: afterSave }),
       append: (series) => openSeriesDialog({ series, onSaved: afterSave }),
       compare: compareVersion,
+      useVersion: useVersionForCompare,
       changed: afterVersionChange,
       setPage: (page) => { historyState.page = page; },
       reload: loadHistory,
