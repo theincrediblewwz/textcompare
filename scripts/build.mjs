@@ -10,13 +10,13 @@ const katex = resolve(root, 'node_modules/katex/dist');
 await mkdir(assets, { recursive: true });
 
 const iconNames = [
-  'arrow-left', 'arrow-right', 'chevron-left', 'clock-history', 'download',
+  'arrow-clockwise', 'arrow-counterclockwise', 'arrow-left', 'arrow-right', 'chevron-left', 'clock-history', 'download',
   'file-earmark-arrow-up', 'file-earmark-text', 'files', 'folder2-open', 'plus-lg',
+  'type-bold', 'type-italic', 'type-strikethrough', 'code-slash', 'link-45deg', 'list-ul', 'list-ol', 'quote',
 ];
 const sourceIcon = (name) => resolve(root, 'node_modules/bootstrap-icons/icons', `${name}.svg`);
 const brand = (await readFile(sourceIcon('files'), 'utf8')).replace('currentColor', '#114de9');
-const styleSources = ['prosemirror-view/style/prosemirror.css', 'prosemirror-menu/style/menu.css',
-  'prosemirror-example-setup/style/style.css', 'katex/dist/katex.min.css']
+const styleSources = ['prosemirror-view/style/prosemirror.css', 'katex/dist/katex.min.css']
   .map((name) => resolve(root, 'node_modules', name));
 styleSources.push(resolve(root, 'client/styles.css'));
 const styles = await Promise.all(styleSources.map((path) => readFile(path, 'utf8')));

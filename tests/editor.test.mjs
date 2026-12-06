@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { defaultMarkdownParser, schema } from 'prosemirror-markdown';
 import { EditorState } from 'prosemirror-state';
 import { createPreviewLayout, hasMathPreview, renderMarkdown } from '../shared/markdown-preview.mjs';
-import { richSource } from '../shared/rich-source.mjs';
+import { layoutTree } from '../shared/lumen-tree-layout.mjs';
+import { fitToBounds, interpolateViewport, zoomAtPoint } from '../shared/lumen-camera.mjs';
+import { headingAtLine, markdownStructure, removeSection, richSections, sectionBody } from '../shared/markdown-structure.mjs';
+import { richParser, richSchema as schema, richSerializer, writeRichMarkdown } from '../shared/rich-markdown.mjs';
 
 test('preview chunks preserve complete lists, tables, fenced code and safe rendering', () => {
   const piece = '# Section\n\n- Entry\n  - Nested\n\n| A | B |\n| - | - |\n| 1 | 2 |\n\n```js\n<script>\n```\n\nSee [notes][ref].\n\n';
@@ -46,9 +48,79 @@ test('formula-heavy previews typeset by requested section and preserve literal d
 
 test('editing one rich-text block preserves the untouched source markers and spacing', () => {
   const source = '# 论文\n\n## 摘要\n\n原有段落。\n\n- 第一项\n- 第二项\n\n## 归档\n后续章节。\n';
-  const original = defaultMarkdownParser.parse(source);
+  const original = richParser.parse(source);
   const state = EditorState.create({ schema, doc: original });
   const changed = state.tr.replaceWith(0, original.firstChild.nodeSize, schema.nodes.heading.create({ level: 1 }, schema.text('论文新标题'))).doc;
-  assert.equal(richSource(source, original, original), source);
-  assert.equal(richSource(source, original, changed), source.replace('# 论文', '# 论文新标题'));
+  assert.equal(writeRichMarkdown(source, original, original), source);
+  assert.equal(writeRichMarkdown(source, original, changed), source.replace('# 论文', '# 论文新标题'));
+});
+
+test('rich formulas remain editable atoms in headings, paragraphs and display math without changing surrounding Markdown', () => {
+  const source = [
+    '# 参数 $x$',
+    '用 \\(y^2\\) 和 **粗体**。',
+    '\\[\\frac{1}{3}\\]',
+    '```math\nw=2\n```'.replaceAll('\n', '\r\n'),
+    '| a | b |\r\n| - | - |\r\n| 1 | 2 |',
+    '- 原有列表\r\n- 第二项',
+  ].join('\r\n\r\n') + '\r\n';
+  const original = richParser.parse(source);
+  assert.equal(original.firstChild.lastChild.type.name, 'math_inline');
+  assert.equal(original.child(1).child(1).attrs.delimiter, '\\(');
+  assert.equal(original.child(3).attrs.delimiter, '```');
+  assert.equal(original.child(4).type.name, 'markdown_table');
+  assert.ok(richParser.parse(richSerializer.serialize(original)).eq(original));
+  const formula = original.child(2);
+  const state = EditorState.create({ schema, doc: original });
+  const position = original.child(0).nodeSize + original.child(1).nodeSize;
+  const changed = state.tr.setNodeMarkup(position, undefined, { ...formula.attrs, latex: '\\frac{2}{3}' }).doc;
+  assert.equal(writeRichMarkdown(source, original, changed), source.replace('\\frac{1}{3}', '\\frac{2}{3}'));
+});
+
+test('heading trees ignore literal hashes, keep skipped levels and remove exactly a selected subtree', () => {
+  const intro = '论文前言\r\n\r\n';
+  const start = '# 总章\r\n父节点的正文。\n\n';
+  const kept = '## 保留\r\n\r\n$$\r\n# 字面量\r\n$$\r\n\r\n';
+  const deleted = '## 删除\r\n本节点。\r\n\r\n#### 子节点\r\n子内容。\r\n\r\n';
+  const end = '## 另一兄弟\r\n\r\n```markdown\r\n# 示例\r\n```\r\n';
+  const source = intro + start + kept + deleted + end;
+  const tree = markdownStructure(source);
+  assert.equal(tree.headings.length, 5);
+  const parent = tree.roots[0];
+  assert.deepEqual(parent.children.map(({ title }) => title), ['保留', '删除', '另一兄弟']);
+  assert.equal(parent.children[1].children[0].level, 4);
+  assert.equal(removeSection(source, parent.children[1]), intro + start + kept + end);
+  assert.equal(sectionBody(source, tree), intro);
+  assert.equal(sectionBody(source, tree, parent), '父节点的正文。\n\n');
+  assert.equal(sectionBody(source, tree, parent.children[1]), '本节点。\r\n\r\n');
+  const child = parent.children[1].children[0];
+  assert.equal(sectionBody(source, tree, child), '子内容。\r\n\r\n');
+  assert.equal(headingAtLine(tree.headings, child.line + 2), child);
+});
+
+test('camera zoom keeps the pointer fixed and fits the board around its center', () => {
+  const from = { x: 280, y: 146, zoom: 1 };
+  const anchor = { x: 515, y: 312 };
+  const to = zoomAtPoint(from, anchor, 2.1);
+  const middle = interpolateViewport(from, to, 0.43);
+  for (const { x, y, zoom } of [middle, to]) {
+    assert.ok(Math.abs((anchor.x - x) / zoom - 235) < 0.001);
+    assert.ok(Math.abs((anchor.y - y) / zoom - 166) < 0.001);
+  }
+  const size = { width: 1200, height: 800 };
+  assert.deepEqual(fitToBounds({ x: 100, y: -100, w: 800, h: 480 }, size), { x: 100, y: 260, zoom: 1 });
+});
+
+test('long rich sections rejoin without rewriting and Lumen right layout separates branches', () => {
+  const source = Array.from({ length: 180 }, (_, index) => `# ${index}\n\n普通正文\n\n$$\nx^2\n$$\n\n`).join('');
+  const segments = richSections(source, markdownStructure(source));
+  assert.ok(segments.length > 25);
+  assert.equal(segments.map((part) => part.source).join(''), source);
+  const leaf = () => ({ w: 160, h: 50, children: [] });
+  const left = { w: 160, h: 50, children: [leaf(), leaf()] };
+  const right = leaf();
+  const root = { w: 180, h: 50, children: [left, right] };
+  const { positions } = layoutTree(root);
+  assert.equal(positions.get(left).x, positions.get(right).x);
+  assert.ok(positions.get(left.children[1]).y + left.h < positions.get(right).y);
 });

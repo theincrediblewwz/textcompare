@@ -26,17 +26,22 @@ export function hasMathPreview(html) {
   return html.includes(` ${sourceMarker}>`);
 }
 
-export function createPreviewLayout(renderMath = renderMathSource) {
-  const blockParser = createParser(renderMath);
+export function createBlockParser(render = renderMathSource) {
+  const parser = createParser(render);
+  parser.core.ruler.enableOnly(blocksOnly);
+  return parser;
+}
+
+export function createPreviewLayout(renderMath = renderMathSource, { headingAnchors = false } = {}) {
+  const blockParser = createBlockParser(renderMath);
   const inlineParser = createParser(renderMath);
-  blockParser.core.ruler.enableOnly(blocksOnly);
   inlineParser.core.ruler.disable(blocksOnly);
   let previous = new Map();
   let previousReferences;
   let nextId = 0;
 
-  return (text) => {
-    const environment = {};
+  return (text, referencesFromDocument) => {
+    const environment = referencesFromDocument ? { references: { ...referencesFromDocument } } : {};
     const document = new blockParser.core.State(text, blockParser, environment);
     blockParser.core.process(document);
     const { src, tokens } = document;
@@ -70,8 +75,8 @@ export function createPreviewLayout(renderMath = renderMathSource) {
       const raw = firstLine === undefined ? '' : src.slice(offsets[firstLine], offsets[lastLine] ?? src.length);
       const id = current.get(raw) ?? previous.get(raw) ?? nextId++;
       current.set(raw, id);
-      layout.push({ id, height: Math.max(32, (lastLine - (firstLine ?? lastLine)) * 24 + blocks * 10) });
-      sections.push({ tokens: tokens.slice(start, index + 1), parsed: false });
+      layout.push({ id, firstLine: firstLine ?? 0, lastLine, height: Math.max(32, (lastLine - (firstLine ?? lastLine)) * 24 + blocks * 10) });
+      sections.push({ tokens: tokens.slice(start, index + 1), firstLine: firstLine ?? 0, parsed: false });
       start = index + 1;
       firstLine = undefined;
       lastLine = 0;
@@ -84,6 +89,11 @@ export function createPreviewLayout(renderMath = renderMathSource) {
       render(index) {
         const section = sections[index];
         if (!section.parsed) {
+          if (headingAnchors) {
+            for (const token of section.tokens) {
+              if (token.level === 0 && token.type === 'heading_open') token.attrSet('data-preview-line', String(token.map[0] - section.firstLine));
+            }
+          }
           const inline = new inlineParser.core.State('', inlineParser, environment);
           inline.tokens = section.tokens;
           inlineParser.core.process(inline);

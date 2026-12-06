@@ -41,11 +41,35 @@ function renderMath(content, displayMode) {
   });
 }
 
-const prepare = createPreviewLayout(renderMath);
+const prepare = createPreviewLayout(renderMath, { headingAnchors: true });
+const prepareBody = createPreviewLayout(renderMath);
+const bodyPlans = new Map();
 let current;
 
 self.addEventListener('message', ({ data }) => {
   const { type, revision, index } = data;
+  if (type === 'formulas') {
+    const formulas = data.formulas.map(({ id, latex, display }) => ({ id, html: renderMath(latex, display) }));
+    self.postMessage({ type: 'formulas', formulas });
+    return;
+  }
+  if (type === 'node-body') {
+    const { id, text, references, part } = data;
+    try {
+      const key = JSON.stringify([text, references]);
+      let plan = bodyPlans.get(key);
+      if (!plan) {
+        plan = prepareBody(text, references);
+        if (bodyPlans.size >= 12 || text.length > 130_000) bodyPlans.delete(bodyPlans.keys().next().value);
+        bodyPlans.set(key, plan);
+      }
+      const html = part < plan.layout.length ? plan.render(part) : '';
+      self.postMessage({ type, id, html, more: part + 1 < plan.layout.length });
+    } catch {
+      self.postMessage({ type, id, html: '', more: false, failed: true });
+    }
+    return;
+  }
   try {
     if (type === 'document') {
       current = { revision, ...prepare(data.text) };

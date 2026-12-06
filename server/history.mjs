@@ -245,5 +245,15 @@ export function createHistoryStore(dataDirectory) {
     });
   }
 
-  return { storage, changeDirectory, list, create, getSeries, append, getVersion, source, markdown, exportVersion };
+  function exportDocument(id, input) {
+    const document = validDocument(input);
+    const filename = document.name.replace(DOCUMENT_EXTENSIONS, '') + '.md';
+    return serialize(async () => {
+      const series = await getSeries(id);
+      const output = await writeUniqueFile(join(series.directory, 'Export'), filename, document.text);
+      return { filename: output.name };
+    });
+  }
+
+  return { storage, changeDirectory, list, create, getSeries, append, getVersion, source, markdown, exportVersion, exportDocument };
 }

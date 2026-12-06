@@ -1,0 +1,198 @@
+import { interpolateViewport, zoomAtPoint } from '../shared/lumen-camera.mjs';
+
+export function createMindCamera(board, { paint, onNodeDrag }) {
+  let view = { x: 0, y: 0, zoom: 1 };
+  let frame;
+  let animation;
+  let drag;
+  let gesture;
+  let suppressClick = false;
+  let spaceDown = false;
+  const pointers = new Map();
+  const listeners = new AbortController();
+  const signal = listeners.signal;
+  const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  const size = () => ({ width: board.clientWidth, height: board.clientHeight });
+  const center = () => ({ x: board.clientWidth / 2, y: board.clientHeight / 2 });
+
+  function invalidate() {
+    if (frame !== undefined) return;
+    frame = requestAnimationFrame(() => {
+      frame = undefined;
+      const bounds = size();
+      if (bounds.width && bounds.height) paint(view, bounds);
+    });
+  }
+
+  function set(next) {
+    view = next;
+    invalidate();
+  }
+
+  function stop() {
+    cancelAnimationFrame(animation);
+    animation = undefined;
+  }
+
+  function travel(to) {
+    stop();
+    if (reduceMotion.matches) {
+      set(to);
+      return;
+    }
+    const from = view;
+    const start = performance.now();
+    const duration = 220 + Math.min(110, Math.abs(Math.log2(to.zoom / from.zoom)) * 70);
+    function step(now) {
+      const t = Math.min(1, (now - start) / duration);
+      set(interpolateViewport(from, to, t * t * t * (10 + t * (-15 + 6 * t))));
+      animation = t < 1 ? requestAnimationFrame(step) : undefined;
+    }
+    animation = requestAnimationFrame(step);
+  }
+
+  function local(event) {
+    const box = board.getBoundingClientRect();
+    return { x: event.clientX - box.left, y: event.clientY - box.top };
+  }
+
+  function zoom(factor, animate = true) {
+    const next = zoomAtPoint(view, center(), view.zoom * factor);
+    if (animate) travel(next);
+    else set(next);
+  }
+
+  function scroll(event) {
+    if (!event.ctrlKey && event.target.closest('.mind-node-body')) return;
+    event.preventDefault();
+    if (drag || gesture) return;
+    stop();
+    const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? board.clientHeight : 1;
+    if (!event.ctrlKey && (event.shiftKey || Math.abs(event.deltaX) > Math.abs(event.deltaY))) {
+      const sideways = event.deltaX || (event.shiftKey ? event.deltaY : 0);
+      set({ ...view, x: view.x - sideways * unit, y: view.y - (event.shiftKey ? 0 : event.deltaY * unit) });
+    } else {
+      const factor = Math.exp(-event.deltaY * unit * (event.ctrlKey ? 0.008 : 0.0015));
+      set(zoomAtPoint(view, local(event), view.zoom * factor));
+    }
+  }
+
+  function pinchPoints() {
+    const [a, b] = pointers.values();
+    return { center: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, distance: Math.hypot(a.x - b.x, a.y - b.y) || 1 };
+  }
+
+  function pointerDown(event) {
+    if (event.pointerType === 'touch') {
+      pointers.set(event.pointerId, local(event));
+      if (pointers.size === 2) {
+        stop();
+        for (const id of pointers.keys()) board.setPointerCapture(id);
+        const previous = drag;
+        if (previous?.moved && previous.key !== undefined) onNodeDrag(previous.key, { x: 0, y: 0 }, 'cancel');
+        drag = undefined;
+        gesture = { ...pinchPoints(), view };
+        return;
+      }
+    }
+    const card = event.target.closest('.mind-card');
+    if (drag || gesture || (event.button !== 0 && event.button !== 1) || event.ctrlKey) return;
+    if (!spaceDown && event.button !== 1 && event.target.closest('.mind-node-body, .mind-branch-toggle, .mind-popup')) return;
+    stop();
+    suppressClick = false;
+    const key = event.button === 1 || spaceDown ? undefined : card?.dataset.key;
+    drag = { id: event.pointerId, key, x: event.clientX, y: event.clientY, view, moved: false };
+  }
+
+  function pointerMove(event) {
+    if (pointers.has(event.pointerId)) pointers.set(event.pointerId, local(event));
+    if (gesture?.distance && pointers.size >= 2) {
+      const next = pinchPoints();
+      const zoomed = zoomAtPoint(gesture.view, gesture.center, gesture.view.zoom * next.distance / gesture.distance);
+      set({ ...zoomed, x: zoomed.x + next.center.x - gesture.center.x, y: zoomed.y + next.center.y - gesture.center.y });
+      return;
+    }
+    if (drag?.id !== event.pointerId) return;
+    const x = event.clientX - drag.x;
+    const y = event.clientY - drag.y;
+    if (!drag.moved) {
+      if (Math.hypot(x, y) < 5) return;
+      drag.moved = true;
+      board.setPointerCapture(event.pointerId);
+      board.classList.add('is-dragging');
+      if (drag.key !== undefined) onNodeDrag(drag.key, { x: 0, y: 0 }, 'start');
+    }
+    event.preventDefault();
+    if (drag.key === undefined) set({ ...drag.view, x: drag.view.x + x, y: drag.view.y + y });
+    else {
+      onNodeDrag(drag.key, { x: x / drag.view.zoom, y: y / drag.view.zoom }, 'move');
+      invalidate();
+    }
+  }
+
+  function endPointer(event, cancelled = false) {
+    pointers.delete(event.pointerId);
+    if (gesture?.distance && pointers.size < 2) {
+      gesture = undefined;
+      suppressClick = true;
+    }
+    if (drag?.id !== event.pointerId) return;
+    const previous = drag;
+    drag = undefined;
+    board.classList.remove('is-dragging');
+    if (!previous.moved) return;
+    suppressClick = true;
+    if (previous.key !== undefined) onNodeDrag(previous.key, { x: 0, y: 0 }, cancelled ? 'cancel' : 'end');
+    invalidate();
+  }
+
+  board.addEventListener('wheel', scroll, { passive: false, signal });
+  board.addEventListener('pointerdown', pointerDown, { signal });
+  board.addEventListener('pointermove', pointerMove, { signal });
+  window.addEventListener('pointerup', endPointer, { signal });
+  window.addEventListener('pointercancel', (event) => endPointer(event, true), { signal });
+  board.addEventListener('lostpointercapture', (event) => endPointer(event, true), { signal });
+  board.addEventListener('click', (event) => {
+    if (!suppressClick) return;
+    suppressClick = false;
+    event.stopPropagation();
+    event.preventDefault();
+  }, { capture: true, signal });
+  board.addEventListener('gesturestart', (event) => {
+    event.preventDefault();
+    if (drag) return;
+    stop();
+    gesture = { center: local(event), view };
+  }, { passive: false, signal });
+  board.addEventListener('gesturechange', (event) => {
+    event.preventDefault();
+    if (gesture && Number.isFinite(event.scale) && event.scale > 0) {
+      set(zoomAtPoint(gesture.view, gesture.center, gesture.view.zoom * event.scale));
+    }
+  }, { passive: false, signal });
+  board.addEventListener('gestureend', (event) => { event.preventDefault(); gesture = undefined; }, { passive: false, signal });
+  window.addEventListener('keydown', (event) => {
+    if (event.code !== 'Space' || !board.contains(document.activeElement) || event.target.closest('button, input, textarea, select')) return;
+    spaceDown = true;
+    event.preventDefault();
+  }, { signal });
+  window.addEventListener('keyup', (event) => { if (event.code === 'Space') spaceDown = false; }, { signal });
+  window.addEventListener('blur', () => {
+    if (drag) endPointer({ pointerId: drag.id }, true);
+    gesture = undefined;
+    pointers.clear();
+    spaceDown = false;
+  }, { signal });
+  const resize = new ResizeObserver(invalidate);
+  resize.observe(board);
+
+  return {
+    size, view: () => view, set, travel, zoom, invalidate,
+    destroy() {
+      listeners.abort();
+      resize.disconnect();
+      stop();
+      cancelAnimationFrame(frame);
+    },
+  };
+}

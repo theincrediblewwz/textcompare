@@ -76,6 +76,14 @@ test('reports survive service restart and a concurrent append cannot change the 
     assert.equal(await readFile(exported.path, 'utf8'), markdown);
   }
   assert.deepEqual(await readdir(join(series.directory, 'Export')), ['写作手册-v2-to-v3.md']);
+  const draft = { name: '当前稿.txt', text: '# 调整\r\n\r\n保留 Markdown 原文。\r\n' };
+  for (const input of [draft, draft, { ...draft, text: draft.text + '补充。' }]) {
+    const response = await request(`${seriesPath}/export-document`, input);
+    assert.equal(response.status, 200);
+    const { filename } = await response.json();
+    assert.equal(filename, input === draft ? '当前稿.md' : '当前稿 (2).md');
+    assert.equal(await readFile(join(series.directory, 'Export', filename), 'utf8'), input.text);
+  }
   const sources = await (await request(`${seriesPath}/versions/3/sources`)).json();
   assert.deepEqual(sources, { older: second, newer: third });
 });

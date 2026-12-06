@@ -112,6 +112,10 @@ async function serveAPI(request, response, url, store) {
     if (!versions && method === 'GET') return json(response, 200, await store.getSeries(id));
     if (versions && method === 'POST') return json(response, 201, await store.append(id, await body(request, url.origin)));
   }
+  const documentExport = path.match(/^\/api\/series\/([a-f0-9-]+)\/export-document$/);
+  if (documentExport && method === 'POST') {
+    return json(response, 200, await store.exportDocument(documentExport[1], await body(request, url.origin)));
+  }
 
   const version = path.match(/^\/api\/series\/([a-f0-9-]+)\/versions\/(\d+)(?:\/(sources|document|report\.md|source\.md|export))?$/);
   if (version?.[3] === 'export' && method === 'POST') {

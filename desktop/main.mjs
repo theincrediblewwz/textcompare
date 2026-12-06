@@ -1,13 +1,20 @@
 import { app, BrowserWindow, Menu, dialog, ipcMain, shell } from 'electron';
-import { isAbsolute } from 'node:path';
+import { basename, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startService } from '../server/service.mjs';
+import { writeUniqueFile } from '../server/library-files.mjs';
+import { MAX_FILE_BYTES } from '../shared/documents.mjs';
 
 app.setName('文本对比');
 app.enableSandbox();
 
 let window;
 let service;
+let lastExport;
+
+function fromWorkspace(event) {
+  return event.sender === window?.webContents && event.senderFrame === event.sender.mainFrame;
+}
 
 function openWindow(page) {
   if (!service) return;
@@ -59,7 +66,7 @@ if (!app.requestSingleInstanceLock()) {
   app.whenReady().then(async () => {
     service = await startService();
     ipcMain.handle('storage:choose-directory', async (event, current) => {
-      if (event.sender !== window?.webContents || event.senderFrame !== event.sender.mainFrame) {
+      if (!fromWorkspace(event)) {
         throw new Error('文件夹选择只能从文本对比窗口打开。');
       }
       const { canceled, filePaths } = await dialog.showOpenDialog(window, {
@@ -69,6 +76,26 @@ if (!app.requestSingleInstanceLock()) {
         properties: ['openDirectory', 'createDirectory'],
       });
       return canceled ? '' : filePaths[0];
+    });
+    ipcMain.handle('document:save-markdown', async (event, draft) => {
+      if (!fromWorkspace(event)) throw new Error('请从文本对比窗口导出文档。');
+      if (typeof draft?.name !== 'string' || !/^[^/\\\x00-\x1f]{1,251}\.md$/i.test(draft.name)
+        || typeof draft.text !== 'string' || draft.text.includes('\0') || Buffer.byteLength(draft.text) > MAX_FILE_BYTES) {
+        throw new Error('请选择 5 MB 以内的有效 Markdown 文档。');
+      }
+      const { canceled, filePath } = await dialog.showSaveDialog(window, {
+        title: '导出 Markdown', defaultPath: join(app.getPath('downloads'), draft.name),
+        buttonLabel: '导出', filters: [{ name: 'Markdown', extensions: ['md'] }], properties: ['createDirectory'],
+      });
+      if (canceled || !filePath) return null;
+      const chosen = basename(filePath);
+      const filename = /\.md$/i.test(chosen) ? chosen : chosen + '.md';
+      const saved = await writeUniqueFile(dirname(filePath), filename, draft.text);
+      lastExport = saved.path;
+      return { filename: saved.name, path: saved.path };
+    });
+    ipcMain.handle('document:reveal-export', (event) => {
+      if (fromWorkspace(event) && lastExport) shell.showItemInFolder(lastExport);
     });
     Menu.setApplicationMenu(Menu.buildFromTemplate([
       {

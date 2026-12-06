@@ -17,6 +17,11 @@ export function createWritingPreview(pane, onError) {
   let failed = false;
   let timer;
   let frame;
+  let formulaBatch = [];
+  let formulaId = 0;
+  const formulaCallbacks = new Map();
+  const bodies = new Map();
+  let jump;
   const observer = new IntersectionObserver((observations) => {
     for (const observation of observations) {
       const entry = byNode.get(observation.target);
@@ -75,6 +80,16 @@ export function createWritingPreview(pane, onError) {
     }
   }
 
+  function restorePosition() {
+    if (jump === undefined || layoutRevision !== revision || !entries.length) return;
+    const entry = entries.find(({ lastLine }) => jump < lastLine) ?? entries.at(-1);
+    const heading = entry.mounted && entry.node.querySelector(`[data-preview-line="${jump - entry.firstLine}"]`);
+    const target = heading || entry.node;
+    const distance = target.getBoundingClientRect().top - pane.getBoundingClientRect().top - 16;
+    pane.scrollTop += distance;
+    if (entry.mounted) jump = undefined;
+  }
+
   function applyLayout(layout) {
     const before = entries;
     const sharedLength = Math.min(before.length, layout.length);
@@ -102,7 +117,10 @@ export function createWritingPreview(pane, onError) {
       entry.node.remove();
     }
     entries = [...before.slice(0, prefix), ...added, ...before.slice(end)];
-    for (let index = entries.length - suffix; index < entries.length; index++) entries[index].index = index;
+    for (let index = 0; index < entries.length; index++) {
+      const { firstLine, lastLine } = layout[index];
+      Object.assign(entries[index], { index, firstLine, lastLine });
+    }
     for (const entry of added) {
       byNode.set(entry.node, entry);
       observer.observe(entry.node);
@@ -114,17 +132,31 @@ export function createWritingPreview(pane, onError) {
   }
 
   worker.addEventListener('message', ({ data }) => {
+    if (data.type === 'node-body') {
+      bodies.get(data.id)?.(data);
+      bodies.delete(data.id);
+      return;
+    }
+    if (data.type === 'formulas') {
+      for (const { id, html } of data.formulas) {
+        formulaCallbacks.get(id)?.(html);
+        formulaCallbacks.delete(id);
+      }
+      return;
+    }
     inFlight = false;
     if (active && data.revision === revision) {
       if (data.type === 'layout') {
         layoutRevision = revision;
         applyLayout(data.layout);
+        restorePosition();
       } else if (data.type === 'chunk') {
         const entry = entries[data.index];
         if (nearby.has(entry)) {
           entry.node.innerHTML = data.html;
           entry.node.style.removeProperty('min-height');
           entry.mounted = true;
+          restorePosition();
         }
       } else {
         if (entries[data.index]) entries[data.index].failed = true;
@@ -135,10 +167,40 @@ export function createWritingPreview(pane, onError) {
   });
   worker.addEventListener('error', () => {
     failed = true;
+    for (const resolve of formulaCallbacks.values()) resolve('');
+    formulaCallbacks.clear();
+    for (const resolve of bodies.values()) resolve({ failed: true });
+    bodies.clear();
     onError('暂时无法启动 Markdown 预览。');
   });
 
   return {
+    place(line) {
+      jump = Math.max(0, line - 1);
+      restorePosition();
+    },
+    body(text, references, part) {
+      if (failed) return Promise.resolve({ failed: true });
+      const id = ++formulaId;
+      return new Promise((resolve) => {
+        bodies.set(id, resolve);
+        worker.postMessage({ type: 'node-body', id, text, references, part });
+      });
+    },
+    typeset(latex, display) {
+      if (failed) return Promise.resolve('');
+      return new Promise((resolve) => {
+        const id = ++formulaId;
+        formulaCallbacks.set(id, resolve);
+        if (!formulaBatch.length) {
+          queueMicrotask(() => {
+            worker.postMessage({ type: 'formulas', formulas: formulaBatch });
+            formulaBatch = [];
+          });
+        }
+        formulaBatch.push({ id, latex, display });
+      });
+    },
     update(doc, delay = 60) {
       active = true;
       const next = ++revision;
@@ -159,6 +221,8 @@ export function createWritingPreview(pane, onError) {
       cancelAnimationFrame(frame);
       observer.disconnect();
       worker.terminate();
+      formulaCallbacks.clear();
+      bodies.clear();
     },
   };
 }

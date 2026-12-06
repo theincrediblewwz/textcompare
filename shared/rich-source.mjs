@@ -1,37 +1,54 @@
-import MarkdownIt from 'markdown-it';
-import { defaultMarkdownSerializer } from 'prosemirror-markdown';
-import { renderMarkdown } from './markdown-preview.mjs';
-
-const parser = new MarkdownIt('commonmark', { html: false });
-
-export function richSource(source, original, edited) {
+export function richSource(source, original, edited, { blocks, serialize }) {
   if (original.eq(edited)) return source;
-  const canonical = defaultMarkdownSerializer.serialize(edited);
-  const newline = source.includes('\r\n') && !/(?<!\r)\n/.test(source) ? '\r\n' : '\n';
-  const keepEnding = (text) => text && /[\r\n]$/.test(source) ? text + newline : text;
-  const offsets = [0];
-  for (const match of source.matchAll(/\r\n|\r|\n/g)) offsets.push(match.index + match[0].length);
-  const ranges = parser.parse(source, {}).filter((token) => token.level === 0 && token.map && token.nesting >= 0);
-  if (ranges.length !== original.childCount) return keepEnding(canonical.replace(/\n/g, newline));
+  const newline = source.match(/\r\n|\n|\r/)?.[0] ?? '\n';
+  const format = (nodes) => serialize(nodes).replace(/\n/g, newline);
+  const after = [];
+  edited.forEach((node) => after.push(node));
+  if (original.childCount !== blocks.length) return format(after);
 
-  const originalNodes = new Map();
-  original.forEach((node, _offset, index) => {
-    const [start, end] = ranges[index].map;
-    const from = offsets[start];
-    const block = source.slice(from, offsets[end] ?? source.length).replace(/(?:\r\n|\r|\n)+$/, '');
-    originalNodes.set(node, { index, from, to: from + block.length, text: block });
-  });
-  const pieces = [];
-  let previous;
-  edited.forEach((node) => {
-    const current = originalNodes.get(node);
-    if (previous && current && previous.index + 1 === current.index) pieces.push(source.slice(previous.to, current.from));
-    else if (pieces.length) pieces.push(newline + newline);
-    else if (current?.index === 0) pieces.push(source.slice(0, current.from));
-    if (current) pieces.push(current.text);
-    else pieces.push(defaultMarkdownSerializer.serialize(edited.type.create(null, node)).replace(/\n/g, newline));
-    previous = current;
-  });
-  const candidate = pieces.join('');
-  return keepEnding(renderMarkdown(candidate) === renderMarkdown(canonical) ? candidate : canonical.replace(/\n/g, newline));
+  const locations = new Map();
+  original.forEach((node, _offset, index) => locations.set(node, index));
+  const ranges = blocks.map(({ from, to }) => ({
+    from, end: to - (source.slice(from, to).match(/(?:\r\n|\n|\r)$/)?.[0].length ?? 0),
+  }));
+  const changes = [];
+  let oldStart = 0;
+  let newStart = 0;
+  for (let index = 0; index <= after.length; index++) {
+    const oldEnd = index === after.length ? original.childCount : locations.get(after[index]);
+    if (oldEnd === undefined || oldEnd < oldStart) continue;
+    const oldCount = oldEnd - oldStart;
+    const newCount = index - newStart;
+    if (oldCount === newCount) {
+      for (let offset = 0; offset < oldCount; offset++) {
+        const range = ranges[oldStart + offset];
+        changes.push({ from: range.from, to: range.end, text: format([after[newStart + offset]]) });
+      }
+    } else if (oldCount) {
+      const remaining = [];
+      for (let item = oldStart + 1; item < oldEnd; item++) {
+        const gap = source.slice(ranges[item - 1].end, ranges[item].from);
+        if (gap.trim()) remaining.push(gap);
+      }
+      changes.push({
+        from: ranges[oldStart].from, to: ranges[oldEnd - 1].end,
+        text: format(after.slice(newStart, index)) + remaining.join(''),
+      });
+    } else {
+      const before = ranges[oldStart];
+      const from = before?.from ?? ranges.at(-1).end;
+      const blocksText = format(after.slice(newStart, index));
+      const separator = newline + newline;
+      changes.push({ from, to: from, text: before ? blocksText + separator : separator + blocksText });
+    }
+    oldStart = oldEnd + 1;
+    newStart = index + 1;
+  }
+  let cursor = 0;
+  const parts = [];
+  for (const change of changes) {
+    parts.push(source.slice(cursor, change.from), change.text);
+    cursor = change.to;
+  }
+  return parts.join('') + source.slice(cursor);
 }
