@@ -5,6 +5,7 @@ import { sectionBody } from '../shared/markdown-structure.mjs';
 import { createMindCamera } from './mind-camera.mjs';
 import { scrollOffset } from './reading-progress.mjs';
 import { action, h } from './ui.mjs';
+import { createMindBody } from './mind-body.mjs';
 
 const svg = 'http://www.w3.org/2000/svg';
 const base = '';
@@ -39,6 +40,10 @@ export function createMindMap({ onSelect, onEdit, onDelete, onUndo, onProgress, 
   let graph;
   let filename;
   let details = false;
+  let reading = false;
+  let undoAvailable = false;
+  let readableZoom = false;
+  let previewPending = false;
   let firstFit = true;
   let snapshot;
   let dragOrigin;
@@ -51,6 +56,8 @@ export function createMindMap({ onSelect, onEdit, onDelete, onUndo, onProgress, 
   const offsets = new Map();
   const mounted = new Map();
   const paths = new Map();
+  const edgeGeometry = new Map();
+  const bodyStates = new Map();
   const sizes = new Map();
   const sizing = new Set();
   const sizeTargets = new WeakMap();
@@ -66,8 +73,10 @@ export function createMindMap({ onSelect, onEdit, onDelete, onUndo, onProgress, 
   const edit = action('编辑节点', () => onEdit(headings.get(active)), { kind: 'small' });
   const remove = action('删除分支', () => onDelete(headings.get(active)), { kind: 'small' });
   const undo = action('撤销', onUndo, { kind: 'small', disabled: true });
+  const autoLayout = action('自动排布', () => { offsets.clear(); arrange(); fit(); }, { kind: 'small' });
   const titleMode = action('标题', () => showDetails(false), { kind: 'small' });
   const detailMode = action('详情', () => showDetails(true), { kind: 'small' });
+  const readMode = action('阅读模式', () => setReading(!reading), { kind: 'small', title: '拖动文字时平移画布' });
   const percent = h('output', { 'aria-label': '缩放比例' }, '100%');
   const controls = h('div', { class: 'mind-zoom' },
     h('button', { type: 'button', 'aria-label': '缩小导图', onclick: () => camera.zoom(1 / 1.2) }, '−'),
@@ -78,23 +87,25 @@ export function createMindMap({ onSelect, onEdit, onDelete, onUndo, onProgress, 
     h('div', { class: 'mind-toolbar' },
       action('适应画布', () => fit(), { kind: 'small' }),
       action('定位节点', () => locate(true), { kind: 'small' }),
-      action('自动排布', () => { offsets.clear(); arrange(); fit(); }, { kind: 'small' }),
-      edit, remove, undo,
-      h('div', { class: 'mind-modes', role: 'group', 'aria-label': '节点预览方式' }, titleMode, detailMode),
+      autoLayout, edit, remove, undo,
+      h('div', { class: 'mind-modes', role: 'group', 'aria-label': '导图显示方式' }, titleMode, detailMode, readMode),
     ),
     h('div', { class: 'mind-workspace' }, board, controls),
   );
 
   const camera = createMindCamera(board, {
     paint,
+    isReading: () => reading,
     onNodeDrag(key, delta, stage) {
       if (stage === 'start') {
         dragOrigin = offsets.get(key) ?? { x: 0, y: 0 };
         select(key);
       } else if (stage === 'move' && dragOrigin) {
         offsets.set(key, { x: dragOrigin.x + delta.x, y: dragOrigin.y + delta.y });
+        edgeGeometry.clear();
       } else if (stage === 'cancel' && dragOrigin) {
         offsets.set(key, dragOrigin);
+        edgeGeometry.clear();
       }
     },
   });
@@ -120,7 +131,7 @@ export function createMindMap({ onSelect, onEdit, onDelete, onUndo, onProgress, 
   function coordinate(key, positions = boxes) {
     const box = positions.get(key);
     const shift = offsets.get(key);
-    return { ...box, x: box.x + (shift?.x ?? 0), y: box.y + (shift?.y ?? 0) };
+    return shift ? { ...box, x: box.x + shift.x, y: box.y + shift.y } : box;
   }
 
   function branch(heading) {
@@ -145,6 +156,7 @@ export function createMindMap({ onSelect, onEdit, onDelete, onUndo, onProgress, 
     let key = previous.has(active) ? active : base;
     let nearest = Infinity;
     for (const candidate of mounted.keys()) {
+      if (!previous.has(candidate)) continue;
       const box = coordinate(candidate, previous);
       const distance = Math.hypot(box.x * view.zoom + view.x - size.width / 2, box.y * view.zoom + view.y - size.height / 2);
       if (distance < nearest) {
@@ -174,6 +186,7 @@ export function createMindMap({ onSelect, onEdit, onDelete, onUndo, onProgress, 
       paths.clear();
     }
     boxes = next;
+    edgeGeometry.clear();
     movement = keepCards && !camera.reducedMotion() ? { from: previous, start: now } : undefined;
     camera.invalidate();
   }
@@ -185,29 +198,56 @@ export function createMindMap({ onSelect, onEdit, onDelete, onUndo, onProgress, 
       && (box.y + box.h) * view.zoom + view.y > -padding;
   }
 
+  function edge(node, box, positions) {
+    const cached = !movement && edgeGeometry.get(node.key);
+    if (cached) return cached;
+    const parent = { x: box.x + box.w, y: box.y + Math.min(box.h, titleHeight) / 2 };
+    let x = parent.x, y = parent.y, right = x, bottom = y;
+    const children = node.children.map((child) => {
+      const box = coordinate(child.key, positions);
+      const point = { x: box.x, y: box.y + Math.min(box.h, titleHeight) / 2 };
+      x = Math.min(x, point.x);
+      y = Math.min(y, point.y);
+      right = Math.max(right, point.x);
+      bottom = Math.max(bottom, point.y);
+      return point;
+    });
+    const geometry = { bounds: { x, y, w: right - x, h: bottom - y }, d: branchPath(parent, children) };
+    if (!movement) edgeGeometry.set(node.key, geometry);
+    return geometry;
+  }
+
   function paint(view, size, now) {
     if (!graph) return;
     const positions = displayedBoxes(now);
+    const moving = camera.moving();
+    readableZoom = view.zoom >= (readableZoom ? 0.33 : 0.42);
+    let next;
+    let nearest = Infinity;
     layout.style.transform = `translate3d(${view.x}px, ${view.y}px, 0) scale(${view.zoom})`;
-    percent.textContent = Math.round(view.zoom * 100) + '%';
+    const zoomText = Math.round(view.zoom * 100) + '%';
+    if (percent.textContent !== zoomText) percent.textContent = zoomText;
     for (const [key, node] of boxes) {
       const box = coordinate(key, positions);
       const visible = viewportCovers(box, view, size);
       const found = mounted.get(key);
       if (visible || found?.card.contains(document.activeElement)) {
-        placeCard(found ?? mount(node), node, box);
+        const entry = found ?? mount(node);
+        placeCard(entry, node, box);
+        if (visible && readableZoom && !moving && !previewPending) {
+          const distance = Math.max(0, box.y * view.zoom + view.y - size.height / 2,
+            size.height / 2 - ((box.y + box.h) * view.zoom + view.y));
+          const request = nextPreview(entry, box, view, size);
+          if (request && distance < nearest) {
+            nearest = distance;
+            next = { entry, request };
+          }
+        }
       } else if (found) {
         unmount(found);
       }
       if (!node.children.length) continue;
-      const parent = { x: box.x + box.w, y: box.y + Math.min(box.h, titleHeight) / 2 };
-      const children = node.children.map((child) => {
-        const box = coordinate(child.key, positions);
-        return { x: box.x, y: box.y + Math.min(box.h, titleHeight) / 2 };
-      });
-      const all = [parent, ...children];
-      const x = Math.min(...all.map((item) => item.x)), y = Math.min(...all.map((item) => item.y));
-      const bounds = { x, y, w: Math.max(...all.map((item) => item.x)) - x, h: Math.max(...all.map((item) => item.y)) - y };
+      const { bounds, d } = edge(node, box, positions);
       let path = paths.get(key);
       if (!viewportCovers(bounds, view, size)) {
         path?.remove();
@@ -219,9 +259,17 @@ export function createMindMap({ onSelect, onEdit, onDelete, onUndo, onProgress, 
         lines.append(path);
         paths.set(key, path);
       }
-      const d = branchPath(parent, children);
       if (path.getAttribute('d') !== d) path.setAttribute('d', d);
     }
+    if (next) {
+      const { entry, request } = next;
+      previewPending = true;
+      void request(() => entry.card.isConnected && readableZoom && !camera.moving() && Boolean(board.clientWidth)).finally(() => {
+        previewPending = false;
+        camera.invalidate();
+      });
+    }
+    if (!moving && sizing.size) measureSoon();
     if (movement) camera.invalidate();
     else if (!details) titleReturn = undefined;
     onProgress();
@@ -233,78 +281,101 @@ export function createMindMap({ onSelect, onEdit, onDelete, onUndo, onProgress, 
   }
 
   function unmount(entry) {
-    entry.card.remove();
+    removeBody(entry);
     resize.unobserve(entry.head);
-    if (entry.body) resize.unobserve(entry.body.element);
     sizing.delete(entry);
+    entry.card.remove();
     mounted.delete(entry.key);
   }
 
   function scheduleMeasure(entry) {
     if (!details) return;
     sizing.add(entry);
-    if (measureFrame !== undefined) return;
+    measureSoon();
+  }
+
+  function measureSoon() {
+    if (measureFrame !== undefined || camera.moving()) return;
     measureFrame = requestAnimationFrame(() => {
       measureFrame = undefined;
+      if (camera.moving()) return;
+      const view = camera.view();
+      const { height } = camera.size();
+      const positions = displayedBoxes(performance.now());
+      const fixed = restoredAnchor ?? anchor(positions);
       let changed = false;
+      let shift = 0;
       for (const entry of sizing) {
         const node = boxes.get(entry.key);
-        if (!details || !node || mounted.get(entry.key) !== entry || entry.head.offsetWidth + cardBorder !== node.w) continue;
-        const body = entry.body?.element;
-        let overflow = entry.headingText.scrollWidth - entry.headingText.clientWidth;
-        if (body) {
-          overflow = Math.max(overflow, body.scrollWidth - body.clientWidth);
-          for (const block of body.querySelectorAll('.katex-display, pre')) {
-            overflow = Math.max(overflow, block.scrollWidth - block.clientWidth);
-          }
+        if (!details || !node || !entry.head.offsetWidth || entry.head.offsetWidth + cardBorder !== node.w) continue;
+        const previousHead = entry.headHeight;
+        entry.headHeight = entry.head.offsetHeight;
+        let reference;
+        if (entry.key === fixed && entry.body) {
+          const box = coordinate(entry.key, positions);
+          const start = (box.y + previousHead) * view.zoom + view.y;
+          const bottom = (box.y + box.h) * view.zoom + view.y;
+          if (start < 0 && bottom > 0) reference = bottom <= height ? entry.body.height() : (height / 2 - start) / view.zoom;
         }
+        const measurement = entry.body?.measure(reference);
+        if (reference !== undefined) shift = (measurement?.shift ?? 0) + entry.headHeight - previousHead;
+        const overflow = Math.max(entry.headingText.scrollWidth - entry.headingText.clientWidth, measurement?.overflow ?? 0);
         const w = node.w + Math.max(0, overflow);
-        const actual = entry.head.offsetHeight + (body?.offsetHeight ?? 0) + cardBorder;
-        const h = Math.max(!body || entry.body.complete ? titleHeight : node.estimate, actual);
+        // When the zoomed-out card has no mounted body, keep its last known height.
+        const h = node.body && !entry.body ? node.h
+          : Math.max(titleHeight, entry.headHeight + (entry.body?.height() ?? 0) + cardBorder);
         if (w === node.w && h === node.h) continue;
         sizes.set(entry.key, { w, h });
         changed = true;
       }
       sizing.clear();
+      if (shift) camera.set({ ...view, y: view.y - shift * view.zoom });
       if (changed) arrange(true);
     });
   }
 
-  function mountBody(entry) {
-    const status = h('p', { class: 'muted', role: 'status' }, '正在排版正文…');
+  function mountBody(entry, node) {
     const body = h('div', {
       class: 'mind-node-body markdown-reading', 'aria-label': `${entry.label.title}的直属正文`,
       onclick: (event) => { if (event.target.closest('a')) event.preventDefault(); else select(entry.key); },
-    }, status);
-    entry.body = { element: body, status, part: 0, pending: false, complete: false };
+    });
+    let state = bodyStates.get(entry.key);
+    if (!state) { state = {}; bodyStates.set(entry.key, state); }
+    const references = graph.references;
+    entry.body = createMindBody(body, state, {
+      firstHeight: Math.max(18, node.h - entry.headHeight - cardBorder),
+      request: (part, planId) => planId === undefined ? renderBody(node.body, references, part)
+        : renderBody(undefined, undefined, part, planId),
+      observe: (part) => observe(entry, part),
+      unobserve: (part) => resize.unobserve(part),
+      changed: () => scheduleMeasure(entry),
+    });
     entry.card.append(body);
-    observe(entry, body);
+    entry.card.classList.add('has-live-preview');
+    scheduleMeasure(entry);
   }
 
-  async function loadBody(entry, text) {
-    const body = entry.body;
-    if (body.pending || body.complete) return;
-    body.pending = true;
-    try {
-      while (details && board.clientWidth && entry.card.isConnected && !body.complete) {
-        const result = await renderBody(text, graph.references, body.part);
-        if (!entry.card.isConnected) return;
-        if (result.failed) {
-          body.status.textContent = '正文预览暂时不可用';
-          body.complete = true;
-        } else {
-          const chunk = h('div', { class: 'mind-body-part' });
-          chunk.innerHTML = result.html;
-          body.element.insertBefore(chunk, body.status);
-          body.part++;
-          body.complete = !result.more;
-          body.status.hidden = body.complete;
-        }
-        scheduleMeasure(entry);
-      }
-    } finally {
-      body.pending = false;
-    }
+  function removeBody(entry) {
+    if (!entry.body) return;
+    entry.body.destroy();
+    entry.body = undefined;
+    entry.card.classList.remove('has-live-preview');
+  }
+
+  function nextPreview(entry, box, view, size) {
+    if (!entry.headingReady) return async (stillVisible) => {
+      const { html } = await renderHeading(entry.label.title, graph.references);
+      if (html && !stillVisible()) return;
+      if (html) entry.headingText.innerHTML = html;
+      entry.headingReady = true;
+      scheduleMeasure(entry);
+    };
+    if (!details || !entry.body) return;
+    const bodyTop = box.y + entry.headHeight;
+    const top = (-view.y - 130) / view.zoom - bodyTop;
+    const bottom = (size.height - view.y + 130) / view.zoom - bodyTop;
+    if (bottom < 0) return;
+    return entry.body.next(top, bottom, (top + bottom) / 2);
   }
 
   function placeCard(entry, node, box) {
@@ -317,14 +388,14 @@ export function createMindMap({ onSelect, onEdit, onDelete, onUndo, onProgress, 
     const inside = `${node.w - cardBorder}px`;
     if (entry.head.style.width !== inside) entry.head.style.width = inside;
     if (node.body) {
-      if (!entry.body) mountBody(entry);
-      const { element } = entry.body;
-      if (element.style.width !== inside) element.style.width = inside;
-      if (element.hidden) element.hidden = false;
-      void loadBody(entry, node.body);
-    } else if (entry.body && !movement) {
-      entry.body.element.hidden = true;
+      if (!entry.card.classList.contains('has-body')) entry.card.classList.add('has-body');
+      if (readableZoom && !entry.body && !camera.moving()) mountBody(entry, node);
+      if (!readableZoom) removeBody(entry);
+    } else if (!movement) {
+      removeBody(entry);
+      if (entry.card.classList.contains('has-body')) entry.card.classList.remove('has-body');
     }
+    if (entry.body && entry.body.element.style.width !== inside) entry.body.element.style.width = inside;
   }
 
   function mount(node) {
@@ -346,32 +417,39 @@ export function createMindMap({ onSelect, onEdit, onDelete, onUndo, onProgress, 
     const card = h('article', {
       class: 'mind-card', 'data-key': key, 'data-active': String(key === active),
       ondblclick: (event) => {
-        if (!event.target.closest('a, .mind-branch-toggle')) onEdit(headings.get(key));
+        if (!reading && !event.target.closest('a, .mind-branch-toggle')) onEdit(headings.get(key));
       },
     }, children);
-    const entry = { key, card, label, head: children, headingText };
+    const entry = { key, card, label, head: children, headingText, headHeight: titleHeight,
+      headingReady: !node.level || !mayContainMath(title) };
     mounted.set(key, entry);
     layout.append(card);
     observe(entry, children);
-    if (node.level && mayContainMath(title)) {
-      void renderHeading(title, graph.references).then(({ html }) => {
-        if (html && card.isConnected) {
-          headingText.innerHTML = html;
-          scheduleMeasure(entry);
-        }
-      });
-    }
     return entry;
   }
 
   function syncSelection(key, canUndo) {
     active = key ?? base;
-    if (canUndo !== undefined) undo.disabled = !canUndo;
-    remove.disabled = !headings.has(active);
+    if (canUndo !== undefined) undoAvailable = canUndo;
+    undo.disabled = reading || !undoAvailable;
+    edit.disabled = reading;
+    remove.disabled = reading || !headings.has(active);
     for (const [id, { card, label }] of mounted) {
       card.dataset.active = String(id === active);
       label.setAttribute('aria-pressed', String(id === active));
     }
+  }
+
+  function setReading(value) {
+    reading = value;
+    const selection = document.getSelection();
+    if (value && selection?.anchorNode && board.contains(selection.anchorNode)) selection.removeAllRanges();
+    readMode.setAttribute('aria-pressed', String(value));
+    board.classList.toggle('is-reading', value);
+    autoLayout.disabled = value;
+    closeMenu();
+    syncSelection(active);
+    onProgress();
   }
 
   function select(key) {
@@ -444,7 +522,7 @@ export function createMindMap({ onSelect, onEdit, onDelete, onUndo, onProgress, 
     const box = coordinate(positions.has(key) ? key : base, positions);
     const line = (key) => (headings.get(key)?.line ?? -1) + 1;
     return {
-      details, selected: line(active), collapsed: [...collapsed].map(line),
+      details, reading, selected: line(active), collapsed: [...collapsed].map(line),
       offsets: [...offsets].map(([key, { x, y }]) => [line(key), scrollOffset(x), scrollOffset(y)]),
       frame: { line: line(key), zoom: view.zoom,
         x: scrollOffset(box.x * view.zoom + view.x - width / 2), y: scrollOffset(box.y * view.zoom + view.y - height / 2) },
@@ -458,6 +536,7 @@ export function createMindMap({ onSelect, onEdit, onDelete, onUndo, onProgress, 
     for (const [line, x, y] of position.offsets ?? []) if (keys.has(line)) offsets.set(keys.get(line), { x, y });
     titleReturn = position.titleReturn;
     displayDetails(Boolean(position.details));
+    setReading(Boolean(position.reading));
     syncSelection(keys.get(position.selected));
     arrange();
     const { line, zoom, x, y } = position.frame;
@@ -507,10 +586,10 @@ export function createMindMap({ onSelect, onEdit, onDelete, onUndo, onProgress, 
     closeMenu();
     const menuItem = (label, run) => h('button', { type: 'button', role: 'menuitem', onclick: () => { closeMenu(); run(); } }, label);
     popup = h('div', { class: 'mind-popup', role: 'menu', 'aria-label': '节点操作' },
-      menuItem('编辑节点', () => onEdit(headings.get(key))),
+      !reading ? menuItem('编辑节点', () => onEdit(headings.get(key))) : null,
       boxes.get(key).expandable ? menuItem(collapsed.has(key) ? '展开分支' : '折叠分支', () => toggleBranch(key)) : null,
       menuItem('定位节点', () => locate(true)),
-      key !== base ? menuItem('删除分支', () => onDelete(headings.get(key))) : null,
+      !reading && key !== base ? menuItem('删除分支', () => onDelete(headings.get(key))) : null,
     );
     board.append(popup);
     const rect = board.getBoundingClientRect();
@@ -521,7 +600,7 @@ export function createMindMap({ onSelect, onEdit, onDelete, onUndo, onProgress, 
   board.addEventListener('pointerdown', (event) => { if (!event.target.closest('.mind-popup')) closeMenu(); });
   board.addEventListener('keydown', (event) => {
     if (event.key === 'Escape') closeMenu();
-    if (event.target.closest('.mind-popup')) return;
+    if (reading || event.target.closest('.mind-popup')) return;
     if (event.key === 'Delete' || event.key === 'Backspace') {
       const heading = headings.get(active);
       if (heading) {
@@ -532,6 +611,7 @@ export function createMindMap({ onSelect, onEdit, onDelete, onUndo, onProgress, 
   });
   titleMode.setAttribute('aria-pressed', 'true');
   detailMode.setAttribute('aria-pressed', 'false');
+  readMode.setAttribute('aria-pressed', 'false');
 
   return {
     element, position, restore, focus, wake: camera.invalidate,
@@ -548,7 +628,10 @@ export function createMindMap({ onSelect, onEdit, onDelete, onUndo, onProgress, 
       }
       const shape = JSON.stringify([name, ...headings.keys()]);
       const rebuild = shape !== snapshot || (details && source !== graphSource);
-      if (shape !== snapshot || source !== graphSource) sizes.clear();
+      if (shape !== snapshot || source !== graphSource) {
+        sizes.clear();
+        bodyStates.clear();
+      }
       graph = structure;
       graphSource = source;
       filename = name;

@@ -181,7 +181,9 @@ export async function sourceForFinder(series, version, versions, cache) {
   const text = await readSource(series.directory, version, versions);
   await mkdir(cache, { recursive: true, mode: 0o700 });
   const suffix = extname(original);
-  const name = `${basename(original, suffix)} (${series.id})${suffix}`;
+  const stem = basename(original, suffix);
+  const prefix = `${VERSION_KEY(version.number)}-`;
+  const name = `${stem.startsWith(prefix) ? stem : prefix + stem} (${series.id})${suffix}`;
   const path = join(cache, name);
   await writeAtomically(path, text);
 
@@ -257,9 +259,11 @@ export async function readReport(directory, version) {
 export async function writeUniqueFile(directory, requested, content) {
   const suffix = extname(requested);
   const stem = safeName(basename(requested, suffix), '文档');
+  const version = /-V[1-9]\d{0,5}$/.exec(stem)?.[0] ?? '';
+  const base = stem.slice(0, stem.length - version.length);
   const bytes = Buffer.isBuffer(content) ? content : Buffer.from(content);
   for (let index = 1; ; index++) {
-    const name = `${stem}${index === 1 ? '' : ` (${index})`}${suffix}`;
+    const name = `${base}${index === 1 ? '' : ` (${index})`}${version}${suffix}`;
     const path = join(directory, name);
     let file;
     try {
@@ -289,7 +293,8 @@ export async function commitSnapshot(directory, entry, previous) {
   const assets = [];
   let committed = false;
   try {
-    const original = await writeUniqueFile(join(directory, 'Versions'), `${key}-${version.fileName}`, source);
+    const filename = version.sourceFile ?? (version.fileName.endsWith(`-V${version.number}.md`) ? version.fileName : `${key}-${version.fileName}`);
+    const original = await writeUniqueFile(join(directory, 'Versions'), filename, source);
     assets.push(original);
     const next = { ...version, sourceFile: original.name };
     if (previous) {

@@ -429,6 +429,7 @@ h3 { font-size: 16px; }
 }
 .mind-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 8px 11px; border-bottom: 1px solid var(--rule); background: #f7f9fc; }
 .mind-modes { display: flex; gap: 3px; margin-inline-start: auto; }
+.mind-modes > :last-child { margin-inline-start: 6px; }
 .mind-modes [aria-pressed="true"] { background: var(--blue-light); color: var(--blue); border-color: #a8bdf1; }
 .mind-workspace { position: relative; flex: 1; min-height: 0; }
 .mind-board {
@@ -436,6 +437,8 @@ h3 { font-size: 16px; }
   background: radial-gradient(#d8e3ef .8px, transparent .85px) 0 0 / 16px 16px #f8fafc; cursor: grab;
 }
 .mind-board:focus-visible { outline: 2px solid #9eb9f4; outline-offset: -2px; }
+.mind-board.is-reading .mind-card { user-select: none; }
+.mind-board.is-reading:not(.is-dragging) :is(.mind-node-button, .mind-node-body) { cursor: grab; }
 .mind-board.is-dragging, .mind-board.is-dragging * { cursor: grabbing; user-select: none; }
 .mind-drawing { position: absolute; top: 0; left: 0; transform-origin: 0 0; will-change: transform; }
 .mind-edges { position: absolute; top: 0; left: 0; width: 1px; height: 1px; overflow: visible; pointer-events: none; }
@@ -446,6 +449,11 @@ h3 { font-size: 16px; }
   background: white; border: 1px solid #b7c7db; border-radius: 9px; box-shadow: 0 1px 2px #23436c14;
 }
 .mind-card[data-active="true"] { border: 2px solid var(--blue); background: #edf3ff; }
+.mind-card.has-body:not(.has-live-preview)::after {
+  content: ""; flex: 1; margin: 5px 13px 9px; pointer-events: none;
+  background: repeating-linear-gradient(to bottom, #d0d9e6 0 3px, transparent 3px 20px);
+  opacity: .55;
+}
 .mind-card-head { display: flex; flex: none; min-height: 49px; }
 .mind-node-button {
   display: flex; align-items: center; flex: 1; min-width: 0; padding: 7px 14px;
@@ -456,7 +464,9 @@ h3 { font-size: 16px; }
 .mind-branch-toggle { flex: none; align-self: center; margin-right: 6px; width: 24px; height: 25px; border: 0; border-radius: 5px; color: #607493; background: transparent; }
 .mind-node-button:hover, .mind-branch-toggle:hover { color: var(--blue); }
 .mind-branch-toggle:hover { background: #dce8ff; }
-.mind-node-body { flex: none; padding: 0 13px 9px; cursor: text; font-size: 13px; line-height: 1.56; overflow-wrap: anywhere; }
+.mind-node-body { position: relative; flex: none; cursor: text; font-size: 13px; line-height: 1.56; overflow-wrap: anywhere; }
+.mind-body-part { position: absolute; inset-inline: 13px; display: flow-root; }
+.mind-body-error { margin-inline: 13px; }
 .mind-node-body :is(p, ul, ol, blockquote, pre, table) { margin-block: 0 8px; }
 .mind-node-body .katex { font-size: 1.05em; }
 .mind-node-body .katex-display { overflow: visible; }

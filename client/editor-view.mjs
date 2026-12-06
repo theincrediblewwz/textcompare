@@ -1,7 +1,7 @@
 import { markdown } from '@codemirror/lang-markdown';
 import { foldEffect, foldedRanges, foldService, unfoldEffect } from '@codemirror/language';
 import { basicSetup, EditorView } from 'codemirror';
-import { DOCUMENT_EXTENSIONS, MAX_FILE_BYTES, versionFilename } from '../shared/documents.mjs';
+import { DOCUMENT_EXTENSIONS, MAX_FILE_BYTES } from '../shared/documents.mjs';
 import { numericHeading } from '../shared/markdown-headings.mjs';
 import { headingAtLine, markdownStructure, removeSection } from '../shared/markdown-structure.mjs';
 import { createOutline } from './editor-outline.mjs';
@@ -581,13 +581,15 @@ export function writingView(record, actions) {
     if (exporting) return;
     try {
       const draft = validatedDraft();
-      const name = record.number ? versionFilename(draft.name, record.number) : draft.name.replace(DOCUMENT_EXTENSIONS, '') + '.md';
+      const name = record.exportName ?? draft.name.replace(DOCUMENT_EXTENSIONS, '') + '.md';
       const output = { ...draft, name };
       const desktop = window.textCompareDesktop;
       exporting = true;
       exportMarkdown.disabled = true;
       if (destination === 'series') {
-        const { filename, revealed } = await api(`/api/series/${record.id}/export-document`, { ...output, reveal: true });
+        const { filename, revealed } = await api(`/api/series/${record.id}/export-document`, {
+          ...output, version: record.number, reveal: true,
+        });
         notify(revealed === false ? `已导出「${filename}」到系列的 Export 文件夹。Finder 暂时无法定位。`
           : `已导出「${filename}」到系列的 Export 文件夹。`, revealed === false);
       } else if (desktop?.saveMarkdown) {
@@ -678,6 +680,7 @@ export function writingView(record, actions) {
     record.title = result.title || record.title;
     record.savedText = draft.text;
     record.savedName = result.filename;
+    record.exportName = result.filename;
     updateControls();
     notify(result.storageWarning ?? `已保存为 v${result.number}。`, Boolean(result.storageWarning));
   }

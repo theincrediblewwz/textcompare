@@ -15,6 +15,8 @@ function doc(number) {
   };
 }
 
+const archived = (number) => ({ ...doc(number), name: `历次修订-V${number}.md` });
+
 async function makeStore(t) {
   const data = await mkdtemp(join(tmpdir(), 'textcompare-checkpoints-'));
   t.after(() => rm(data, { recursive: true, force: true }));
@@ -38,8 +40,8 @@ test('five checkpoints rebalance while all 200 versions remain byte-for-byte rea
   assert.equal((await readdir(join(directory, 'Changes'))).length, 199);
   const reopened = createHistoryStore(data);
   assert.equal((await reopened.getSeries(id)).versions.length, 200);
-  for (let number = 1; number <= 200; number++) assert.deepEqual(await reopened.source(id, number), doc(number));
-  assert.deepEqual(await reopened.sources(id, 43), { older: doc(42), newer: doc(43) });
+  for (let number = 1; number <= 200; number++) assert.deepEqual(await reopened.source(id, number), archived(number));
+  assert.deepEqual(await reopened.sources(id, 43), { older: archived(42), newer: archived(43) });
   assert.match((await reopened.reportDownload(id, 43)).markdown, /v42 → v43/);
 });
 
@@ -62,7 +64,7 @@ test('Finder selects stored snapshots and keeps at most five byte-exact restored
   };
   const saved = await select(15);
   assert.equal(saved.temporary, false);
-  assert.match(saved.path.slice(directory.length), /^\/Versions\/v000015-/);
+  assert.equal(saved.path, join(directory, 'Versions', archived(15).name));
   const previews = await Promise.all([1, 2, 4, 5, 7, 8].map(select));
   assert.ok(previews.every(({ temporary }) => temporary));
   assert.equal(await readFile(previews.at(-1).path, 'utf8'), doc(8).text);
@@ -94,7 +96,7 @@ test('legacy full files are removed only after the saved deltas can reconstruct 
   const reopened = createHistoryStore(data);
   await reopened.compactLibrary();
   assert.deepEqual(await checkpointNumbers(directory), [2, 3, 4, 5, 6]);
-  assert.deepEqual(await reopened.source(id, 1), doc(1));
+  assert.deepEqual(await reopened.source(id, 1), archived(1));
   const beforeReport = await readFile(join(directory, 'Changes', 'v1-to-v2.md'), 'utf8');
   assert.equal(await reopened.markdown(id, 2), beforeReport);
 
@@ -104,8 +106,8 @@ test('legacy full files are removed only after the saved deltas can reconstruct 
   assert.equal((await reopened.append(id, { baseVersion: 5, document: doc(7) })).number, 7);
   await reopened.changeDirectory(original);
   assert.equal((await reopened.getSeries(id)).deletedVersions[0].number, 6);
-  assert.deepEqual(await reopened.source(id, 7), doc(7));
+  assert.deepEqual(await reopened.source(id, 7), archived(7));
   await reopened.setVersionDeleted(id, 6, false);
-  assert.deepEqual(await reopened.sources(id, 7), { older: doc(6), newer: doc(7) });
+  assert.deepEqual(await reopened.sources(id, 7), { older: doc(6), newer: archived(7) });
   assert.deepEqual(await checkpointNumbers(directory), [2, 3, 5, 6, 7]);
 });

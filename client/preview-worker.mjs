@@ -55,8 +55,27 @@ self.addEventListener('message', ({ data }) => {
     return;
   }
   if (type === 'node-markdown') {
-    const { id, text, references, part } = data;
+    const { id, text, references, part, planId } = data;
     try {
+      if (planId !== undefined) {
+        const plan = bodyPlans.get(planId);
+        if (!plan) {
+          self.postMessage({ type, id, expired: true });
+          return;
+        }
+        bodyPlans.delete(planId);
+        bodyPlans.set(planId, plan);
+        const html = chunkHtml(`card:${planId}:${part}`, () => plan.render(part));
+        self.postMessage({ type, id, html });
+        return;
+      }
+      if (part === 'layout') {
+        const plan = prepareBody(text, references);
+        if (bodyPlans.size >= 12) bodyPlans.delete(bodyPlans.keys().next().value);
+        bodyPlans.set(id, plan);
+        self.postMessage({ type, id, planId: id, heights: plan.layout.map(({ height }) => height) });
+        return;
+      }
       const key = JSON.stringify([text, references]);
       if (part === null) {
         const html = chunkHtml('heading:' + key, () => renderHeading(text, references));

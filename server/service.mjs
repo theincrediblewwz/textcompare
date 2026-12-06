@@ -16,7 +16,7 @@ import { createReadingStore, readingRoute } from './reading-progress.mjs';
 const HOST = '127.0.0.1';
 const DEFAULT_PORT = 4387;
 const APP_ID = 'textcompare-local-v1';
-const STORAGE_API = 8;
+const STORAGE_API = 9;
 const runFile = promisify(execFile);
 const WEB_ROOT = fileURLToPath(new URL('../build/web/', import.meta.url));
 const MAX_REQUEST_BYTES = 64 * 1024 * 1024;
@@ -220,7 +220,7 @@ async function serveAPI(request, response, url, store, lumen, drafts, reading, h
     const number = Number(rawNumber);
     if (action === 'sources') return json(response, 200, await store.sources(id, number));
     if (action === 'source.md') {
-      const source = await store.source(id, number);
+      const source = await store.source(id, number, { download: true });
       return sendMarkdown(response, source.name, source.text);
     }
     if (action === 'document') return json(response, 200, await store.source(id, number));

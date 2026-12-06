@@ -277,12 +277,12 @@ export function createWritingPreview(pane, onError) {
     onError('暂时无法启动 Markdown 预览。');
   });
 
-  function renderNodeMarkdown(text, references, part) {
+  function renderNodeMarkdown(text, references, part, planId) {
     if (failed) return Promise.resolve({ failed: true });
     const id = ++formulaId;
     return new Promise((resolve) => {
       nodePreviews.set(id, resolve);
-      worker.postMessage({ type: 'node-markdown', id, text, references, part });
+      worker.postMessage({ type: 'node-markdown', id, text, references, part, planId });
     });
   }
 

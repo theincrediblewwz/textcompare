@@ -137,7 +137,9 @@ test('Lumen round trips retain the exact sent draft, survive restarts and stay a
   const saved = await textCompare(`/api/series/${id}/versions`, { body: { document: comparison.result.document, baseVersion: 1 } });
   assert.equal(saved.status, 201);
   assert.equal(saved.value.number, 2);
-  assert.deepEqual((await textCompare(`/api/series/${id}/versions/2/sources`)).value, { older: baseline, newer: returnedDraft });
+  assert.deepEqual((await textCompare(`/api/series/${id}/versions/2/sources`)).value, {
+    older: { ...baseline, name: '论文-V1.md' }, newer: { ...returnedDraft, name: '论文-V2.md' },
+  });
 });
 
 test('invalid UTF text and oversized documents are rejected before probing Lumen', async (t) => {

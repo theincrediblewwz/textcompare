@@ -1,3 +1,4 @@
+import { versionFilename } from '../shared/documents.mjs';
 import {
   editorLink, historyLink, historyPageCount, historyPageForVersion, historyView, openSeriesDialog, versionPath,
 } from './history-view.mjs';
@@ -529,6 +530,7 @@ async function loadWriting(current, resumeLast = true) {
       const document = await api(`${versionPath(current.id, current.number)}/document`);
       record = {
         ...document, savedName: document.name, savedText: document.text,
+        exportName: versionFilename(series.initialFilename, current.number),
         title: series.title, id: current.id, number: current.number, latest: series.versions.at(-1).number,
       };
     }
@@ -567,7 +569,7 @@ async function loadWriting(current, resumeLast = true) {
           const destinations = await api('/api/series');
           if (writing !== entry) return;
           openSeriesDialog({
-            initial: draft, destinations, normalizeFilename: true,
+            initial: draft, destinations,
             onSaved: (result) => storedWriting(entry, result, draft, result.title),
           });
           return;
@@ -575,7 +577,7 @@ async function loadWriting(current, resumeLast = true) {
         const seriesPath = `/api/series/${record.id}`;
         let result;
         try {
-          result = await api(`${seriesPath}/versions`, { document: draft, baseVersion: record.latest, normalizeFilename: true });
+          result = await api(`${seriesPath}/versions`, { document: draft, baseVersion: record.latest });
         } catch (error) {
           if (error.status !== 409) throw error;
           const series = await api(seriesPath);

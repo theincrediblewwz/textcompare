@@ -1,11 +1,12 @@
 import { interpolateViewport, zoomAtPoint } from '../shared/lumen-camera.mjs';
 
-export function createMindCamera(board, { paint, onNodeDrag }) {
+export function createMindCamera(board, { paint, onNodeDrag, isReading }) {
   let view = { x: 0, y: 0, zoom: 1 };
   let frame;
   let animation;
   let drag;
   let gesture;
+  let wheelIdle;
   let suppressClick = false;
   let spaceDown = false;
   const pointers = new Map();
@@ -67,8 +68,13 @@ export function createMindCamera(board, { paint, onNodeDrag }) {
     event.preventDefault();
     if (drag || gesture) return;
     stop();
+    clearTimeout(wheelIdle);
+    wheelIdle = setTimeout(() => {
+      wheelIdle = undefined;
+      invalidate();
+    }, 100);
     const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? board.clientHeight : 1;
-    if (!event.ctrlKey && (reading || event.shiftKey || Math.abs(event.deltaX) > Math.abs(event.deltaY))) {
+    if (!event.ctrlKey && (isReading() || reading || event.shiftKey || Math.abs(event.deltaX) > Math.abs(event.deltaY))) {
       const sideways = event.deltaX || (event.shiftKey ? event.deltaY : 0);
       set({ ...view, x: view.x - sideways * unit, y: view.y - (event.shiftKey ? 0 : event.deltaY * unit) });
     } else {
@@ -97,10 +103,11 @@ export function createMindCamera(board, { paint, onNodeDrag }) {
     }
     const card = event.target.closest('.mind-card');
     if (drag || gesture || (event.button !== 0 && event.button !== 1) || event.ctrlKey) return;
-    if (!spaceDown && event.button !== 1 && event.target.closest('.mind-node-body, .mind-branch-toggle, .mind-popup')) return;
+    if (event.target.closest('.mind-branch-toggle, .mind-popup')) return;
+    if (!isReading() && !spaceDown && event.button !== 1 && event.target.closest('.mind-node-body')) return;
     stop();
     suppressClick = false;
-    const key = event.button === 1 || spaceDown ? undefined : card?.dataset.key;
+    const key = isReading() || event.button === 1 || spaceDown ? undefined : card?.dataset.key;
     drag = { id: event.pointerId, key, x: event.clientX, y: event.clientY, view, moved: false };
   }
 
@@ -135,6 +142,7 @@ export function createMindCamera(board, { paint, onNodeDrag }) {
     if (gesture?.distance && pointers.size < 2) {
       gesture = undefined;
       suppressClick = true;
+      invalidate();
     }
     if (drag?.id !== event.pointerId) return;
     const previous = drag;
@@ -170,7 +178,11 @@ export function createMindCamera(board, { paint, onNodeDrag }) {
       set(zoomAtPoint(gesture.view, gesture.center, gesture.view.zoom * event.scale));
     }
   }, { passive: false, signal });
-  board.addEventListener('gestureend', (event) => { event.preventDefault(); gesture = undefined; }, { passive: false, signal });
+  board.addEventListener('gestureend', (event) => {
+    event.preventDefault();
+    gesture = undefined;
+    invalidate();
+  }, { passive: false, signal });
   window.addEventListener('keydown', (event) => {
     if (event.code !== 'Space' || !board.contains(document.activeElement) || event.target.closest('button, input, textarea, select')) return;
     spaceDown = true;
@@ -182,16 +194,19 @@ export function createMindCamera(board, { paint, onNodeDrag }) {
     gesture = undefined;
     pointers.clear();
     spaceDown = false;
+    invalidate();
   }, { signal });
   const resize = new ResizeObserver(invalidate);
   resize.observe(board);
 
   return {
     size, view: () => view, reducedMotion: () => reduceMotion.matches, set, travel, zoom, invalidate,
+    moving: () => Boolean(wheelIdle !== undefined || animation !== undefined || drag?.moved || gesture),
     destroy() {
       listeners.abort();
       resize.disconnect();
       stop();
+      clearTimeout(wheelIdle);
       cancelAnimationFrame(frame);
     },
   };

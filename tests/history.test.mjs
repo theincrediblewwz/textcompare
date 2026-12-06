@@ -9,9 +9,9 @@ import { historyPageCount, historyPageEntries, historyPageForVersion } from '../
 import { startService } from '../server/service.mjs';
 import { createHistoryStore } from '../server/history.mjs';
 
-const first = { name: '写作手册-v1.md', text: '# 写作手册\n\n## 发布前检查\n- 检查附件。\n- 记录变更。\n' };
-const second = { name: '写作手册-v2.md', text: '# 写作手册\n\n## 发布前检查\n- 检查链接。\n- 记录变更。\n- 核对版本号。\n' };
-const third = { name: '写作手册-v3.md', text: second.text + '- 核对日期。\n' };
+const first = { name: '写作手册-V1.md', text: '# 写作手册\n\n## 发布前检查\n- 检查附件。\n- 记录变更。\n' };
+const second = { name: '写作手册-V2.md', text: '# 写作手册\n\n## 发布前检查\n- 检查链接。\n- 记录变更。\n- 核对版本号。\n' };
+const third = { name: '写作手册-V3.md', text: second.text + '- 核对日期。\n' };
 
 test('history pages keep all version links in newest-first pages of 40', () => {
   const versions = Array.from({ length: 202 }, (_, index) => ({ number: index + 1 }))
@@ -101,25 +101,30 @@ test('reports survive service restart and a concurrent append cannot change the 
   assert.deepEqual(sources, { older: second, newer: third });
 });
 
-test('editor filenames follow assigned version numbers on disk and when exporting', async (t) => {
+test('external versions and exports use the initial document name and the assigned version number', async (t) => {
   const data = await mkdtemp(join(tmpdir(), 'textcompare-version-filenames-'));
   t.after(() => rm(data, { recursive: true, force: true }));
   const store = createHistoryStore(data);
   const first = { name: '论文V19.txt', text: '# 论文\n\n初稿。\n' };
-  const { id, directory, filename } = await store.create({ first, normalizeFilename: true });
+  const { id, directory, filename } = await store.create({ first, title: '论文修订记录' });
   assert.equal(filename, '论文-V1.md');
-  const second = { name: filename, text: first.text + '修订。\n' };
-  const saved = await store.append(id, { document: second, baseVersion: 1, normalizeFilename: true });
+  const second = { name: '外部工具-改稿-V42.txt', text: first.text + '修订。\n' };
+  const saved = await store.append(id, { document: second, baseVersion: 1 });
   assert.equal(saved.filename, '论文-V2.md');
   assert.equal((await store.getVersion(id, 2)).version.fileName, saved.filename);
-  assert.equal(await readFile(join(directory, 'Versions', 'v000002-论文-V2.md'), 'utf8'), second.text);
-  const output = await store.exportDocument(id, { ...second, name: saved.filename });
+  assert.equal(await readFile(join(directory, 'Versions', saved.filename), 'utf8'), second.text);
+  const output = await store.exportDocument(id, { ...second, version: 2 });
   assert.equal(output.path, join(directory, 'Export', '论文-V2.md'));
   assert.equal(await readFile(output.path, 'utf8'), second.text);
-  const long = await store.append(id, { document: { ...second, name: '长'.repeat(100) + '-v2.md' },
-    baseVersion: 2, normalizeFilename: true });
-  assert.match(long.filename, /-V3\.md$/);
-  assert.ok((await readdir(join(directory, 'Versions'))).includes(`v000003-${long.filename}`));
+  const duplicate = await store.exportDocument(id, { ...second, version: 2, text: second.text + '草稿补充。' });
+  assert.equal(duplicate.filename, '论文 (2)-V2.md');
+  await assert.rejects(store.exportDocument(id, { ...second, version: 42 }), { status: 404 });
+  await store.setVersionDeleted(id, 1, true);
+  const next = await store.append(id, { document: second, baseVersion: 2 });
+  assert.equal(next.filename, '论文-V3.md');
+  const pair = await store.create({ first: { ...first, name: '长'.repeat(100) + '-v2.md' }, second });
+  assert.match(pair.filename, /^长+-V2\.md$/);
+  assert.ok((await readdir(join(pair.directory, 'Versions'))).includes(pair.filename));
 });
 
 test('changing the storage folder copies named series and can resume when switching back', async (t) => {
@@ -129,8 +134,8 @@ test('changing the storage folder copies named series and can resume when switch
   const original = (await store.storage()).directory;
   const { id, directory } = await store.create({ first, second, title: '论文' });
   assert.equal(directory, join(original, '论文'));
-  assert.equal(await readFile(join(directory, 'Versions', 'v000001-写作手册-v1.md'), 'utf8'), first.text);
-  assert.equal(await readFile(join(directory, 'Versions', 'v000002-写作手册-v2.md'), 'utf8'), second.text);
+  assert.equal(await readFile(join(directory, 'Versions', first.name), 'utf8'), first.text);
+  assert.equal(await readFile(join(directory, 'Versions', second.name), 'utf8'), second.text);
   const firstExport = await store.exportVersion(id, 2);
 
   const selected = join(data, '选定的数据');
@@ -144,7 +149,7 @@ test('changing the storage folder copies named series and can resume when switch
   assert.equal(await readFile(join(copied.directory, 'Export', firstExport.filename), 'utf8'), firstExport.markdown);
   await store.append(id, { document: third, baseVersion: 2 });
   await store.exportVersion(id, 3);
-  assert.deepEqual(await readSourceNames(directory), ['v000001-写作手册-v1.md', 'v000002-写作手册-v2.md']);
+  assert.deepEqual(await readSourceNames(directory), [first.name, second.name]);
 
   const reopened = createHistoryStore(data);
   assert.equal((await reopened.storage()).directory, settings.directory);
@@ -152,7 +157,7 @@ test('changing the storage folder copies named series and can resume when switch
   const merged = await reopened.getSeries(id);
   assert.equal(merged.directory, directory);
   assert.equal(merged.versions.length, 3);
-  assert.equal(await readFile(join(directory, 'Versions', 'v000003-写作手册-v3.md'), 'utf8'), third.text);
+  assert.equal(await readFile(join(directory, 'Versions', third.name), 'utf8'), third.text);
   assert.equal(await readFile(join(directory, 'Changes', 'v2-to-v3.md'), 'utf8'), await reopened.markdown(id, 3));
   assert.equal((await readdir(join(directory, 'Export'))).length, 2);
   await assert.rejects(reopened.changeDirectory(join(directory, '嵌套')), { status: 400 });
@@ -236,8 +241,10 @@ test('the previous UUID library is adopted with identical revisions and reports'
   const id = 'cafef00d-8080-4000-9000-123456789abc';
   const oldSeries = join(data, 'series', id);
   const createdAt = '2026-12-05T14:00:00.000Z';
-  const previousReport = { ...compareDocuments(first, second).report, title: '原有论文', version: 2, createdAt };
-  for (const [index, document] of [first, second].entries()) {
+  const initial = { ...first, name: '原稿.md' };
+  const imported = { ...second, name: '随手命名的旧版.md' };
+  const previousReport = { ...compareDocuments(initial, imported).report, title: '原有论文', version: 2, createdAt };
+  for (const [index, document] of [initial, imported].entries()) {
     const revision = join(oldSeries, 'versions', `v00000${index + 1}`);
     await mkdir(revision, { recursive: true });
     await writeFile(join(revision, 'version.json'), JSON.stringify({
@@ -253,8 +260,10 @@ test('the previous UUID library is adopted with identical revisions and reports'
   const store = createHistoryStore(data);
   assert.equal((await store.list()).length, 1);
   assert.equal((await store.getSeries(id)).versions.at(-1).title, '之前的标题');
-  assert.deepEqual(await store.source(id, 2), second);
+  assert.deepEqual(await store.source(id, 2), imported);
+  assert.deepEqual(await store.source(id, 2, { download: true }), { ...imported, name: '原稿-V2.md' });
   assert.equal(await store.markdown(id, 2), reportMarkdown(previousReport));
   assert.equal(await readFile(join(oldSeries, 'versions', 'v000002', 'document.md'), 'utf8'), second.text);
   assert.equal((await createHistoryStore(data).list()).length, 1);
+  assert.equal((await store.append(id, { document: third, baseVersion: 2 })).filename, '原稿-V3.md');
 });

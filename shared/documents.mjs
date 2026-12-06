@@ -7,8 +7,8 @@ export function versionFilename(name, number) {
   const base = stem.replace(/(?:[ ._-]+[Vv]\d+|V\d+|(?<=[^\x00-\x7f])v\d+)+$/, '').replace(/^\.+|[. ]+$/g, '');
   const suffix = `-V${number}`;
   const encoder = new TextEncoder();
-  // A stored version also carries the v000000- prefix used by the Versions folder.
-  let remaining = MAX_STEM_BYTES - 'v000000-'.length - suffix.length;
+  // Reserve room for the largest version number so the stem stays the same across versions.
+  let remaining = MAX_STEM_BYTES - '-V999999'.length;
   let shortened = '';
   for (const character of base) {
     remaining -= encoder.encode(character).length;
