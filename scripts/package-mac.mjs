@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { cp, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
+import { access, cp, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { packager } from '@electron/packager';
@@ -7,6 +7,8 @@ import { packager } from '@electron/packager';
 if (process.platform !== 'darwin') throw new Error('请在 macOS 上打包 Mac 版。');
 
 const root = fileURLToPath(new URL('../', import.meta.url));
+const bonjourHelper = resolve(root, 'build/native/textcompare-bonjour');
+await access(bonjourHelper);
 const work = resolve(root, 'build/mac');
 const stage = join(work, 'stage');
 const iconset = join(work, 'TextCompare.iconset');
@@ -59,6 +61,11 @@ const output = await packager({
   appCategoryType: 'public.app-category.productivity',
   icon: icns,
   asar: true,
+  extraResource: [bonjourHelper],
+  extendInfo: {
+    NSLocalNetworkUsageDescription: '在这台 Mac 上发现 Lumen，以便交换 Markdown 稿件。',
+    NSBonjourServices: ['_tc-lumen-md._tcp'],
+  },
   osxSign: {
     identity: '-',
     identityValidation: false,

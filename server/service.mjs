@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -8,9 +8,10 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { reportFilename } from '../shared/documents.mjs';
 import { createHistoryStore, RequestError } from './history.mjs';
-import { BRIDGE_BODY_LIMIT, BRIDGE_PATH, BRIDGE_VERSION, DEFAULT_LUMEN_PORT, bridgeHealth, createLumenBridge } from './lumen-bridge.mjs';
+import { BRIDGE_BODY_LIMIT, BRIDGE_PATH, BRIDGE_VERSION, bridgeHealth, createLumenBridge } from './lumen-bridge.mjs';
 
 const HOST = '127.0.0.1';
+const DEFAULT_PORT = 4387;
 const APP_ID = 'textcompare-local-v1';
 const STORAGE_API = 2;
 const runFile = promisify(execFile);
@@ -78,14 +79,12 @@ async function body(request, origin, limit = MAX_REQUEST_BYTES) {
   }
 }
 
-async function serveAPI(request, response, url, store, lumen) {
+async function serveAPI(request, response, url, store, lumen, health) {
   const path = url.pathname;
   const method = request.method;
   if (request.headers['sec-fetch-site'] === 'cross-site') throw new RequestError(403, '请从本机打开文本对比。');
 
-  if (path === '/api/health' && method === 'GET') {
-    return json(response, 200, { app: APP_ID, storageApi: STORAGE_API, markdownBridge: BRIDGE_VERSION });
-  }
+  if (path === '/api/health' && method === 'GET') return json(response, 200, health);
   if (path === `${BRIDGE_PATH}/health` && method === 'GET') return json(response, 200, bridgeHealth('textcompare'));
   if (path === `${BRIDGE_PATH}/import` && method === 'POST') {
     if (request.headers.origin) throw new RequestError(403, '请从 Lumen 的本机服务发送。');
@@ -184,12 +183,12 @@ async function serveAPI(request, response, url, store, lumen) {
   throw new RequestError(404, '找不到这个页面。');
 }
 
-async function handle(request, response, port, store, lumen) {
+async function handle(request, response, port, store, lumen, health) {
   const authority = `${HOST}:${port}`;
   if (request.headers.host !== authority) throw new RequestError(403, '请使用本机地址打开文本对比。');
   const url = new URL(request.url, `http://${authority}`);
   if (url.host !== authority) throw new RequestError(400, '地址不正确。');
-  if (url.pathname.startsWith('/api/')) return serveAPI(request, response, url, store, lumen);
+  if (url.pathname.startsWith('/api/')) return serveAPI(request, response, url, store, lumen, health);
   if (request.method !== 'GET' && request.method !== 'HEAD') throw new RequestError(405, '请求方式不支持。');
 
   const file = url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
@@ -208,16 +207,47 @@ async function handle(request, response, port, store, lumen) {
   send(response, 200, TYPES[file.slice(file.lastIndexOf('.'))], request.method === 'HEAD' ? undefined : content);
 }
 
+function listen(server, port) {
+  return new Promise((resolve, reject) => {
+    const failed = (error) => { server.off('listening', ready); reject(error); };
+    const ready = () => { server.off('error', failed); resolve(); };
+    server.once('error', failed);
+    server.once('listening', ready);
+    server.listen(port, HOST);
+  });
+}
+
+const serviceUrl = (port) => `http://${HOST}:${port}/`;
+
+async function existingHealth(port) {
+  try {
+    const response = await fetch(serviceUrl(port) + 'api/health', { redirect: 'error', signal: AbortSignal.timeout(900) });
+    if (response.ok) return await response.json();
+    await response.body?.cancel();
+  } catch { /* No compatible service responded on this port. */ }
+  return null;
+}
+
 export async function startService({
-  port = Number(process.env.TEXTCOMPARE_PORT || 4387), dataDirectory = defaultDataDirectory(),
-  lumenPort = Number(process.env.TEXTCOMPARE_LUMEN_PORT || DEFAULT_LUMEN_PORT), openInDesktop,
+  port = Number(process.env.TEXTCOMPARE_PORT || DEFAULT_PORT), dataDirectory = defaultDataDirectory(),
+  lumenPort = process.env.TEXTCOMPARE_LUMEN_PORT ? Number(process.env.TEXTCOMPARE_LUMEN_PORT) : undefined,
+  openInDesktop, discovery,
 } = {}) {
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('TEXTCOMPARE_PORT 需要是有效的端口号。');
-  if (!Number.isInteger(lumenPort) || lumenPort < 1 || lumenPort > 65535) throw new Error('TEXTCOMPARE_LUMEN_PORT 需要是有效的端口号。');
+  if (lumenPort !== undefined && (!Number.isInteger(lumenPort) || lumenPort < 1 || lumenPort > 65535)) {
+    throw new Error('TEXTCOMPARE_LUMEN_PORT 需要是有效的端口号。');
+  }
+  const workspace = createHash('sha256').update(resolve(dataDirectory)).digest('hex');
+  const health = { app: APP_ID, storageApi: STORAGE_API, markdownBridge: BRIDGE_VERSION, workspace };
+  const compatible = (running) => running?.app === APP_ID && running.storageApi === STORAGE_API
+    && running.markdownBridge === BRIDGE_VERSION && running.workspace === workspace;
+  const published = port && discovery?.available && await discovery.find('textcompare');
+  if (published && compatible(await existingHealth(published))) return { url: serviceUrl(published), server: null };
+
   const store = createHistoryStore(dataDirectory);
-  const lumen = createLumenBridge({ dataDirectory, lumenPort, history: store, openInDesktop });
+  const lumen = createLumenBridge({ dataDirectory, lumenPort, history: store, openInDesktop, discovery });
   const server = createServer((request, response) => {
-    handle(request, response, server.address().port, store, lumen).catch((error) => {
+    handle(request, response, server.address().port, store, lumen, health).catch((error) => {
       if (response.destroyed) return;
       if (!(error instanceof RequestError)) console.error(error);
       json(response, error.status || 500, { error: error.status ? error.message : '暂时无法读写本机数据，请重试。' });
@@ -226,27 +256,20 @@ export async function startService({
   server.requestTimeout = 30_000;
   server.headersTimeout = 10_000;
   try {
-    await new Promise((resolve, reject) => {
-      server.once('error', reject);
-      server.listen(port, HOST, resolve);
-    });
-    // A failed library initialization should still leave single comparisons and Settings accessible.
-    store.storage().catch((error) => console.error(error.message));
-    return { url: `http://${HOST}:${server.address().port}/`, server };
+    await listen(server, port);
   } catch (error) {
     if (error.code !== 'EADDRINUSE') throw error;
-    const url = `http://${HOST}:${port}/`;
-    let running;
-    try {
-      const response = await fetch(new URL('api/health', url), { signal: AbortSignal.timeout(1600) });
-      if (response.ok) running = await response.json();
-    } catch {
-      // The existing listener is unavailable or belongs to a different application.
-    }
-    if (running?.app === APP_ID) {
-      if (running.storageApi === STORAGE_API && running.markdownBridge === BRIDGE_VERSION) return { url, server: null };
+    const running = await existingHealth(port);
+    if (compatible(running)) return { url: serviceUrl(port), server: null };
+    if (running?.app === APP_ID && (!running.workspace || running.workspace === workspace)) {
       throw new Error('本机已有一个旧版文本对比服务，请先结束它再打开新版。');
     }
-    throw new Error(`本机端口 ${port} 已被其他程序占用。`);
+    if (!discovery?.available) throw new Error(`本机端口 ${port} 已被其他程序占用。`);
+    await listen(server, 0);
   }
+  const boundPort = server.address().port;
+  if (discovery) server.once('close', discovery.publish('textcompare', boundPort));
+  // A failed library initialization should still leave single comparisons and Settings accessible.
+  store.storage().catch((error) => console.error(error.message));
+  return { url: serviceUrl(boundPort), server };
 }

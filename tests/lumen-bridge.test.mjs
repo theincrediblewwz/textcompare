@@ -228,3 +228,73 @@ test('a legacy Lumen draft gains a return binding and retries the same edited sn
   assert.deepEqual(booked[1].document, sentDraft);
   assert.equal(retried.value.returnId, booked[0].returnId);
 });
+
+test('Bonjour port changes preserve a transfer and a busy listener falls back to a published free port', async (t) => {
+  const dataDirectory = await mkdtemp(join(tmpdir(), 'textcompare-lumen-discovery-'));
+  const returned = [];
+  const peer = createServer(async (incoming, outgoing) => {
+    if (incoming.url === `${BRIDGE_PATH}/health`) {
+      return json(outgoing, 200, { ...bridgeHealth('lumen'), acceptsDraftReturns: true });
+    }
+    const chunks = [];
+    for await (const chunk of incoming) chunks.push(chunk);
+    returned.push(JSON.parse(Buffer.concat(chunks)));
+    assert.equal(incoming.headers.authorization, `Bearer ${'A'.repeat(43)}`);
+    const { transferId, returnId } = returned.at(-1);
+    json(outgoing, 201, { transferId, returnId, accepted: true, pending: true });
+  });
+  const oldPort = await listen(peer);
+  const busy = createServer((incoming, outgoing) => {
+    assert.equal(incoming.method, 'GET');
+    json(outgoing, 200, { app: 'other' });
+  });
+  const preferred = await listen(busy);
+  const ports = new Map([['lumen', oldPort]]);
+  let stalePort;
+  const discovery = {
+    available: true,
+    isolated: true,
+    find: async (role) => {
+      if (role === 'lumen' && stalePort) {
+        const port = stalePort;
+        stalePort = undefined;
+        return port;
+      }
+      return ports.get(role);
+    },
+    publish: (role, port) => {
+      ports.set(role, port);
+      return () => ports.delete(role);
+    },
+  };
+  const service = await startService({ port: preferred, dataDirectory, discovery });
+  const newPeer = createServer(peer.listeners('request')[0]);
+  t.after(async () => {
+    for (const server of [peer, newPeer, busy, service.server]) if (server.listening) await stop(server);
+    await rm(dataDirectory, { recursive: true, force: true });
+  });
+  const bound = service.server.address().port;
+  assert.notEqual(bound, preferred);
+  assert.equal(ports.get('textcompare'), bound);
+  assert.deepEqual(await startService({ port: preferred, dataDirectory, discovery }), { url: service.url, server: null });
+
+  const transferId = randomUUID();
+  const importUrl = new URL(`${BRIDGE_PATH}/import`, service.url);
+  const payload = (port, token = 'A'.repeat(43)) => ({
+    transferId, document: baseline, reply: { url: `http://127.0.0.1:${port}${BRIDGE_PATH}/return`, token },
+  });
+  assert.equal((await request(importUrl, { body: payload(oldPort) })).status, 201);
+
+  const newPort = await listen(newPeer);
+  await stop(peer);
+  ports.set('lumen', newPort);
+  stalePort = preferred;
+  const returnUrl = new URL(`/api/lumen/inbox/${transferId}/return`, service.url);
+  assert.equal((await request(returnUrl, { body: { document: sentDraft } })).status, 200);
+  assert.equal((await request(importUrl, { body: payload(newPort) })).status, 200);
+  assert.equal((await request(importUrl, { body: payload(newPort, 'B'.repeat(43)) })).status, 409);
+  assert.equal(returned.length, 1);
+  assert.deepEqual(returned[0].document, sentDraft);
+  await stop(service.server);
+  assert.equal(ports.has('textcompare'), false);
+});

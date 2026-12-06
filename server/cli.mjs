@@ -1,7 +1,8 @@
 import { startService } from './service.mjs';
+import { bonjour } from './bonjour.mjs';
 
 try {
-  const { url, server } = await startService();
+  const { url, server } = await startService({ discovery: bonjour() });
   console.log(`文本对比  ${url}`);
   if (server) {
     const close = () => server.close();

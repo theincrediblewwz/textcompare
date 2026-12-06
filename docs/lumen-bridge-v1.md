@@ -4,12 +4,14 @@ TextCompare 可以把当前稿件送到 Lumen 编辑，再接收回传稿并打�
 
 ## 双方在线检查
 
-| 应用 | 默认服务地址 | `app` |
+| 应用 | 首选服务地址 | Bonjour 服务名及 `app` |
 | --- | --- | --- |
 | TextCompare | `http://127.0.0.1:4387` | `textcompare` |
 | Lumen | `http://127.0.0.1:4388` | `lumen` |
 
 双方都在应用运行期间监听 IPv4 回环地址 `127.0.0.1`。`GET /api/markdown-bridge/v1/health` 返回 HTTP 200 和 JSON。TextCompare 的 `app` 为 `textcompare`，并用 `acceptsLumenDrafts: true` 表明支持接收独立稿件。Lumen 用 `acceptsDraftReturns: true` 表明支持原白板审阅。
+
+在 macOS 上，首选端口被占用时监听端口 `0`，由系统分配空闲端口。监听成功后，通过 Bonjour 在 `local.` 域登记 `_tc-lumen-md._tcp`，使用 `kDNSServiceInterfaceIndexLocalOnly`。发送、回传、重试和重新打开旧对比时都解析对方的服务名，并在实际端口验证健康接口。HTTP 始终连接 `127.0.0.1`。
 
 ```json
 {"app":"lumen","protocol":"textcompare-lumen-markdown","version":1}
@@ -19,7 +21,7 @@ TextCompare 可以把当前稿件送到 Lumen 编辑，再接收回传稿并打�
 
 HTTP 调用从双方的本机后端发起，网页和 WebView 继续调用各自的本机后端。服务校验 `Host` 为自己的 `127.0.0.1:端口`，POST 使用 `Content-Type: application/json`，可带 `charset=utf-8`。跨站网页不能调用对端，接口无需 CORS 响应。请求不跟随重定向。联动基于同一台机器上运行的应用，健康响应确定协议身份，回传凭据绑定到一次发送。普通文件导入和导出无需启动另一款应用。
 
-TextCompare 的 `TEXTCOMPARE_PORT` 和 `TEXTCOMPARE_LUMEN_PORT` 可供开发测试覆盖默认端口。Lumen 对应使用 `LUMEN_MARKDOWN_BRIDGE_PORT` 和 `LUMEN_TEXTCOMPARE_PORT`。Lumen 在回传时使用原始 `reply.url` 的端口，并对同一地址做健康检查。
+TextCompare 的 `TEXTCOMPARE_PORT` 与 Lumen 的 `LUMEN_MARKDOWN_BRIDGE_PORT` 设置首选监听端口。显式设置对端端口 `TEXTCOMPARE_LUMEN_PORT` 或 `LUMEN_TEXTCOMPARE_PORT` 会优先使用该端口。测试实例可用相同的 `MARKDOWN_BRIDGE_SERVICE_SCOPE` 隔离服务名。找不到 Bonjour 登记时，可使用经过健康检查的回传地址或默认端口，以兼容旧版。
 
 ## 接收来自 TextCompare 的 Markdown
 
@@ -39,7 +41,7 @@ Lumen 的 `POST /api/markdown-bridge/v1/import` 接收 TextCompare 发来的稿�
 - `transferId` 是小写 UUID，用作一次导入的稳定键。
 - `document.name` 是无路径的 `.md` 文件名，最多 255 个 UTF-16 代码单元，扩展名大小写均可。拒绝路径分隔符和控制字符。
 - `document.text` 是 Markdown 字符串，UTF-8 字节数上限为 5,242,880，不含 NUL。JSON 整包上限为 33,554,432 字节。保留换行、空行、末尾换行、公式、代码围栏和未修改的原文。序列化时可以 JSON 转义，解码后的文本应与原稿一致。
-- `reply.url` 必须是 `http://127.0.0.1:<端口>/api/markdown-bridge/v1/return`，端口在 1 到 65535 之间，无用户名、密码、查询参数或片段。保存原地址和 token，后面从 Lumen 的后端发起回传。可按该地址做一次健康检查。请求和错误日志中只记录状态及 ID，凭据和正文保存在稿件的本机记录中。
+- `reply.url` 必须是 `http://127.0.0.1:<端口>/api/markdown-bridge/v1/return`，端口在 1 到 65535 之间，无用户名、密码、查询参数或片段。回传地址作为兼容旧版的提示。稿件编号和 token 随往返保留，回传优先查询 TextCompare 当前端口。请求和错误日志中只记录状态及 ID，凭据和正文保存在稿件的本机记录中。
 
 先接收并持久化工作文档及往返信息，再启动导图的构建并把它带到前台。导入耗时可以和显示流程解耦，健康检查和接收确认不需要等待长文渲染。首次接收返回 HTTP 201，收到相同 `transferId` 和同一份发送内容时复用原稿并返回 HTTP 200。重试时已有的导图改动应保留。若同一个 ID 收到不同内容或凭据，返回 HTTP 409。
 
@@ -58,9 +60,9 @@ Lumen 的 `POST /api/markdown-bridge/v1/import` 接收 TextCompare 发来的稿�
 
 ## 将当前稿送回 TextCompare
 
-请求前，用 `reply.url` 的相同协议、主机和端口访问 `/api/markdown-bridge/v1/health`。CodeMirror 或 ProseMirror 中尚未保存的文字变更也必须先同步进当前稿。
+请求前通过 Bonjour 查找 TextCompare 当前端口并访问 `/api/markdown-bridge/v1/health`。需要兼容旧版时使用 `reply.url` 中的端口。CodeMirror 或 ProseMirror 中尚未保存的文字变更也必须先同步进当前稿。
 
-向 `reply.url` 发 `POST`，用 `Authorization: Bearer <reply.token>` 携带原始 token。保持没有 `Origin` 请求头。`transferId` 沿用导入 ID。每次要送回一份新的修改稿时，Lumen 生成新的小写 UUID `returnId`。网络重试继续使用同一个 `returnId` 和同一份文件。
+向已确认的本机端口发 `POST /api/markdown-bridge/v1/return`，用 `Authorization: Bearer <reply.token>` 携带原始 token。保持没有 `Origin` 请求头。`transferId` 沿用导入 ID。每次要送回一份新的修改稿时，Lumen 生成新的小写 UUID `returnId`。网络重试继续使用同一个 `returnId` 和同一份文件。
 
 ```json
 {
@@ -70,7 +72,7 @@ Lumen 的 `POST /api/markdown-bridge/v1/import` 接收 TextCompare 发来的稿�
 }
 ```
 
-TextCompare 首次接受时返回 HTTP 201，相同编号和内容重试时返回 HTTP 200。收到后可以告知用户稿件已送回。若 `openedInDesktop` 为 `true`，TextCompare 已在自己的 Mac 窗口打开对比。如果为 `false`，Lumen 可以把确认响应中的 `comparisonUrl` 交给系统浏览器，并保留可点击的「打开回传对比」链接。打开前核对 URL 与 `reply.url` 同源，片段应为 `#lumen/<transferId>/<returnId>`。链接中只有编号。
+TextCompare 首次接受时返回 HTTP 201，相同编号和内容重试时返回 HTTP 200。收到后可以告知用户稿件已送回。若 `openedInDesktop` 为 `true`，TextCompare 已在自己的 Mac 窗口打开对比。如果为 `false`，Lumen 可以把确认响应中的 `comparisonUrl` 交给系统浏览器，并保留可点击的「打开回传对比」入口。收到确认时用实际发往的端口核对 URL，片段应为 `#lumen/<transferId>/<returnId>`。之后重新打开对比时，用同一组编号与再次发现的端口生成地址。
 
 ```json
 {
@@ -127,8 +129,8 @@ Lumen 核对收稿编号与同源编辑地址。网页模式下可用系统浏�
 
 ## 改稿回到原白板
 
-Lumen 可以在发送独立稿件时附带 `reply`。字段和上面的回传约定相同，地址是 Lumen 的 `http://127.0.0.1:<端口>/api/markdown-bridge/v1/return`。Lumen 保留原白板的标识、正文哈希及回传凭据。TextCompare 校验地址为配置的本机 Lumen 服务，凭据保存在本机后端记录中。
+Lumen 可以在发送独立稿件时附带 `reply`。字段和上面的回传约定相同，地址是 Lumen 的 `http://127.0.0.1:<端口>/api/markdown-bridge/v1/return`。Lumen 保留原白板的标识、正文哈希及回传凭据。TextCompare 校验地址为当前可验证的本机 Lumen 服务，凭据保存在本机后端记录中。
 
-编辑时点击「送回原白板」，TextCompare 的后端向 `reply.url` 发送 `{transferId, returnId, document}`，以 `Authorization: Bearer <reply.token>` 绑定原稿。相同编号与稿件的重试复用已存记录。Lumen 确认收稿时返回 `transferId`、`returnId`、`accepted: true` 与 `pending`。`pending: true` 表示已进入待审队列。
+编辑时点击「送回原白板」，TextCompare 的后端查找 Lumen 当前端口，向 `/api/markdown-bridge/v1/return` 发送 `{transferId, returnId, document}`，以 `Authorization: Bearer <reply.token>` 绑定原稿。相同编号与稿件的重试复用已存记录。Lumen 确认收稿时返回 `transferId`、`returnId`、`accepted: true` 与 `pending`。`pending: true` 表示已进入待审队列。
 
 Lumen 在原白板展示差异，用户确认后校验当前文档版本，再保存正文和审阅状态。已有章节保留其布局和折叠状态，视野位置与放缩比例在审阅和保存过程中保持。原白板与编辑稿都改过时提示冲突，分别保留两份内容。此前收到的独立稿件可以在原白板状态相同时重新发送，补齐原传输记录的回传绑定。

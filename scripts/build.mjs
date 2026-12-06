@@ -1,3 +1,4 @@
+import { execFileSync, spawnSync } from 'node:child_process';
 import { copyFile, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { basename, resolve } from 'node:path';
@@ -8,6 +9,16 @@ const web = resolve(root, 'build/web');
 const assets = resolve(web, 'assets');
 const katex = resolve(root, 'node_modules/katex/dist');
 await mkdir(assets, { recursive: true });
+
+if (process.platform === 'darwin') {
+  const native = resolve(root, 'build/native');
+  const compiler = spawnSync('/usr/bin/xcrun', ['--sdk', 'macosx', '--find', 'clang'], { encoding: 'utf8' });
+  if (compiler.status === 0) {
+    await mkdir(native, { recursive: true });
+    execFileSync('/usr/bin/xcrun', ['--sdk', 'macosx', 'clang', '-O2', '-Wall', '-Wextra', '-Wno-unused-parameter',
+      resolve(root, 'scripts/bonjour.c'), '-o', resolve(native, 'textcompare-bonjour')], { stdio: 'inherit' });
+  }
+}
 
 const iconNames = [
   'arrow-clockwise', 'arrow-counterclockwise', 'arrow-left', 'arrow-right', 'chevron-left', 'clock-history', 'download',

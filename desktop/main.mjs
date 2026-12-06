@@ -2,6 +2,7 @@ import { app, BrowserWindow, Menu, dialog, ipcMain, shell } from 'electron';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startService } from '../server/service.mjs';
+import { bonjour } from '../server/bonjour.mjs';
 import { writeUniqueFile } from '../server/library-files.mjs';
 import { MAX_FILE_BYTES } from '../shared/documents.mjs';
 
@@ -65,9 +66,9 @@ if (!app.requestSingleInstanceLock()) {
   app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') app.quit();
   });
-  app.on('before-quit', () => service?.server?.close());
+  app.on('will-quit', () => service?.server?.close());
   app.whenReady().then(async () => {
-    service = await startService({ openInDesktop: openWindow });
+    service = await startService({ openInDesktop: openWindow, discovery: bonjour() });
     ipcMain.handle('storage:choose-directory', async (event, current) => {
       if (!fromWorkspace(event)) {
         throw new Error('文件夹选择只能从文本对比窗口打开。');
