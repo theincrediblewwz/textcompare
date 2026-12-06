@@ -99,7 +99,7 @@ h3 { font-size: 16px; }
 }
 
 .page { padding: 40px var(--gutter) 38px; }
-.page-heading, .history-heading, .report-toolbar, .history-document-heading {
+.page-heading, .history-heading, .report-toolbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -442,22 +442,24 @@ h3 { font-size: 16px; }
 .mind-edges path { fill: none; stroke: #7590bc; stroke-width: 1.55; stroke-linecap: round; }
 .mind-card {
   position: absolute; top: 0; left: 0; display: flex; flex-direction: column;
+  overflow: hidden;
   background: white; border: 1px solid #b7c7db; border-radius: 9px; box-shadow: 0 1px 2px #23436c14;
 }
 .mind-card[data-active="true"] { border: 2px solid var(--blue); background: #edf3ff; }
-.mind-card-head { display: flex; min-height: 49px; }
+.mind-card-head { display: flex; flex: none; min-height: 49px; }
 .mind-node-button {
   display: flex; align-items: center; flex: 1; min-width: 0; padding: 7px 14px;
-  color: var(--ink); background: transparent; border: 0; border-radius: 8px; text-align: left; font-size: 15px; font-weight: 700;
+  color: var(--ink); background: transparent; border: 0; border-radius: 8px; text-align: left; font-size: 15px; font-weight: 700; line-height: 1.22;
 }
 .mind-node-button > span:last-child { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.mind-details .mind-node-button > span:last-child { display: block; overflow: visible; overflow-wrap: anywhere; }
 .mind-branch-toggle { flex: none; align-self: center; margin-right: 6px; width: 24px; height: 25px; border: 0; border-radius: 5px; color: #607493; background: transparent; }
 .mind-node-button:hover, .mind-branch-toggle:hover { color: var(--blue); }
 .mind-branch-toggle:hover { background: #dce8ff; }
-.mind-node-body { flex: 1; min-height: 0; padding: 0 13px 9px; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; cursor: text; font-size: 13px; line-height: 1.56; overflow-wrap: anywhere; }
+.mind-node-body { flex: none; padding: 0 13px 9px; cursor: text; font-size: 13px; line-height: 1.56; overflow-wrap: anywhere; }
 .mind-node-body :is(p, ul, ol, blockquote, pre, table) { margin-block: 0 8px; }
 .mind-node-body .katex { font-size: 1.05em; }
-.mind-more { border: 0; border-radius: 4px; color: var(--blue); background: var(--blue-light); font-size: 12px; padding: 4px 7px; }
+.mind-node-body .katex-display { overflow: visible; }
 .mind-zoom {
   position: absolute; bottom: 14px; right: 14px; display: flex; align-items: center;
   background: white; border: 1px solid #c6d4e7; border-radius: 7px; box-shadow: 0 1px 3px #23436c14;
@@ -577,10 +579,23 @@ h3 { font-size: 16px; }
 .version-entry-body strong { color: #e1ecff; font-family: var(--mono); font-size: 15px; letter-spacing: .015em; }
 .version-entry-title { font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .version-entry time { color: #ccdaed; font-size: 13px; }
-.history-document { min-width: 0; padding: 33px clamp(24px, 4.2vw, 65px) 45px; }
-.history-document-heading { align-items: flex-start; border-bottom: 1px solid var(--rule); padding-bottom: 22px; margin-bottom: 26px; }
+.history-document { min-width: 0; padding: 33px clamp(24px, 4.2vw, 65px) 45px; container-type: inline-size; }
+.history-document-heading {
+  display: grid; grid-template-columns: minmax(0, 1fr) max-content; align-items: start; gap: 14px 24px;
+  border-bottom: 1px solid var(--rule); padding-bottom: 22px; margin-bottom: 26px;
+}
 .history-document-title { min-width: 0; overflow-wrap: anywhere; }
-.history-document-heading h2 { font-size: clamp(23px, 2.7vw, 34px); letter-spacing: -.025em; }
+.history-document-heading h2 { font-size: clamp(23px, 2.7vw, 34px); letter-spacing: -.025em; text-wrap: balance; }
+.history-document-actions {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px;
+  justify-self: end; width: max-content; max-width: 100%;
+}
+@container (max-width: 660px) {
+  .history-document-heading { grid-template-columns: minmax(0, 1fr); }
+}
+@container (max-width: 350px) {
+  .history-document-actions .button { min-height: 36px; padding-inline: 8px; gap: 5px; font-size: 13px; }
+}
 .history-filename { margin-top: 6px; color: var(--muted); font-size: 13px; }
 .history-document .report-section { max-width: 860px; }
 .history-document > .button-link { padding-left: 0; }
@@ -610,7 +625,6 @@ h3 { font-size: 16px; }
 @media (max-width: 1100px) {
   .file-slot { flex-wrap: wrap; }
   .file-actions { flex-basis: 100%; flex-wrap: wrap; }
-  .history-document-heading { flex-wrap: wrap; }
 }
 
 @media (max-width: 800px) {
@@ -631,7 +645,7 @@ h3 { font-size: 16px; }
   .top-nav { gap: 8px; }
   .top-nav a { padding-inline: 4px; font-size: 14px; }
   .page { padding-top: 22px; }
-  .page-heading, .history-heading, .report-toolbar, .history-document-heading { align-items: flex-start; flex-direction: column; gap: 10px; }
+  .page-heading, .history-heading, .report-toolbar { align-items: flex-start; flex-direction: column; gap: 10px; }
   .file-slots { gap: 7px; margin-top: 17px; margin-bottom: 12px; }
   .file-slot { padding: 9px; align-items: flex-start; flex-wrap: wrap; }
   .file-symbol { display: none; }

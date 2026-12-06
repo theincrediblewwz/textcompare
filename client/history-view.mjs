@@ -259,7 +259,7 @@ export function historyView(state, actions) {
             ),
             h('p', { class: 'history-filename' }, filename),
           ),
-          h('div', { class: 'actions' },
+          h('div', { class: 'history-document-actions', role: 'group', 'aria-label': '版本详情操作' },
             h('a', { class: 'button button-secondary', href: editorLink(series.id, version.number) }, '打开编辑器'),
             h('button', { type: 'button', class: 'button button-secondary', 'aria-haspopup': 'menu',
               onclick: (event) => open(event, version, true) }, '加入对比'),

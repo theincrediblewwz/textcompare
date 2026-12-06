@@ -36,3 +36,33 @@ export function layoutTree(root, { hGap = 74, vGap = 14 } = {}) {
   }
   return { positions, width: shape.w, height: shape.h };
 }
+
+export function branchPath(parent, children) {
+  const spine = Math.min(...children.map(({ x }) => x)) - 24;
+  const top = Math.min(...children.map(({ y }) => y));
+  const bottom = Math.max(...children.map(({ y }) => y));
+  const curl = Math.min(12, (bottom - top) / 4);
+  if (children.length === 1 || curl < 1 || spine - curl <= parent.x + 8) {
+    return children.map(({ x, y }) => {
+      const bend = (parent.x + x) / 2;
+      return `M ${parent.x},${parent.y} C ${bend},${parent.y} ${bend},${y} ${x},${y}`;
+    }).join(' ');
+  }
+
+  // Keep the curls the same size as the branches spread out. Put the middle bend near the parent.
+  const middle = Math.max(top + 2 * curl, Math.min(bottom - 2 * curl, parent.y));
+  const tip = spine - curl;
+  const control = (parent.x + tip) / 2;
+  const extent = (distance) => curl * (1 - Math.sqrt(distance / curl)) ** 2;
+  const branches = children.map(({ x, y }) => {
+    const endDistance = Math.min(y - top, bottom - y);
+    const tipDistance = Math.abs(y - middle);
+    const start = endDistance < curl ? spine + extent(endDistance)
+      : tipDistance < curl ? spine - extent(tipDistance) : spine;
+    return `M ${start},${y} H ${x}`;
+  }).join(' ');
+  return `M ${parent.x},${parent.y} C ${control},${parent.y} ${control},${middle} ${tip},${middle}
+    M ${spine + curl},${top} Q ${spine},${top} ${spine},${top + curl} V ${middle - curl}
+    Q ${spine},${middle} ${tip},${middle} Q ${spine},${middle} ${spine},${middle + curl}
+    V ${bottom - curl} Q ${spine},${bottom} ${spine + curl},${bottom} ${branches}`;
+}

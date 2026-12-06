@@ -17,10 +17,10 @@ export function createMindCamera(board, { paint, onNodeDrag }) {
 
   function invalidate() {
     if (frame !== undefined) return;
-    frame = requestAnimationFrame(() => {
+    frame = requestAnimationFrame((now) => {
       frame = undefined;
       const bounds = size();
-      if (bounds.width && bounds.height) paint(view, bounds);
+      if (bounds.width && bounds.height) paint(view, bounds, now);
     });
   }
 
@@ -45,7 +45,7 @@ export function createMindCamera(board, { paint, onNodeDrag }) {
     const duration = 220 + Math.min(110, Math.abs(Math.log2(to.zoom / from.zoom)) * 70);
     function step(now) {
       const t = Math.min(1, (now - start) / duration);
-      set(interpolateViewport(from, to, t * t * t * (10 + t * (-15 + 6 * t))));
+      set(t === 1 ? to : interpolateViewport(from, to, t * t * t * (10 + t * (-15 + 6 * t))));
       animation = t < 1 ? requestAnimationFrame(step) : undefined;
     }
     animation = requestAnimationFrame(step);
@@ -63,12 +63,12 @@ export function createMindCamera(board, { paint, onNodeDrag }) {
   }
 
   function scroll(event) {
-    if (!event.ctrlKey && event.target.closest('.mind-node-body')) return;
+    const reading = event.target.closest('.mind-node-body');
     event.preventDefault();
     if (drag || gesture) return;
     stop();
     const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? board.clientHeight : 1;
-    if (!event.ctrlKey && (event.shiftKey || Math.abs(event.deltaX) > Math.abs(event.deltaY))) {
+    if (!event.ctrlKey && (reading || event.shiftKey || Math.abs(event.deltaX) > Math.abs(event.deltaY))) {
       const sideways = event.deltaX || (event.shiftKey ? event.deltaY : 0);
       set({ ...view, x: view.x - sideways * unit, y: view.y - (event.shiftKey ? 0 : event.deltaY * unit) });
     } else {
@@ -187,7 +187,7 @@ export function createMindCamera(board, { paint, onNodeDrag }) {
   resize.observe(board);
 
   return {
-    size, view: () => view, set, travel, zoom, invalidate,
+    size, view: () => view, reducedMotion: () => reduceMotion.matches, set, travel, zoom, invalidate,
     destroy() {
       listeners.abort();
       resize.disconnect();

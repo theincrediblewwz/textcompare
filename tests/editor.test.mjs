@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { EditorState } from 'prosemirror-state';
 import { createHeadingPreview, createPreviewLayout, hasMathPreview, renderMarkdown } from '../shared/markdown-preview.mjs';
-import { layoutTree } from '../shared/lumen-tree-layout.mjs';
+import { branchPath, layoutTree } from '../shared/lumen-tree-layout.mjs';
 import { fitToBounds, interpolateViewport, zoomAtPoint } from '../shared/lumen-camera.mjs';
 import { headingAtLine, markdownStructure, removeSection, richSections, sectionBody } from '../shared/markdown-structure.mjs';
 import { richParser, richSchema as schema, richSerializer, writeRichMarkdown } from '../shared/rich-markdown.mjs';
@@ -218,6 +218,16 @@ test('camera zoom keeps the pointer fixed and fits the board around its center',
   }
   const size = { width: 1200, height: 800 };
   assert.deepEqual(fitToBounds({ x: 100, y: -100, w: 800, h: 480 }, size), { x: 100, y: 260, zoom: 1 });
+});
+
+test('large braced branches keep their small curls and connect at every child in any order', () => {
+  const path = branchPath({ x: 100, y: 90 }, [
+    { x: 165, y: 850 }, { x: 160, y: 50 }, { x: 160, y: 90 }, { x: 172, y: 170 },
+  ]);
+  assert.match(path, /^M 100,90 C 112,90 112,90 124,90/);
+  assert.match(path, /M 148,50 Q 136,50 136,62/);
+  assert.match(path, /V 838 Q 136,850 148,850/);
+  assert.match(path, /M 148,850 H 165 M 148,50 H 160 M 124,90 H 160 M 136,170 H 172$/);
 });
 
 test('long rich sections rejoin without rewriting and Lumen right layout separates branches', () => {
