@@ -12,6 +12,35 @@ app.enableSandbox();
 let window;
 let service;
 let lastExport;
+let preparingClose;
+let approvedClose;
+
+function closeAfterSaving(event, proceed) {
+  const current = window;
+  if (!current || approvedClose === current) return;
+  event.preventDefault();
+  if (preparingClose === current) return;
+  preparingClose = current;
+  void (async () => {
+    try {
+      const protectedDraft = await current.webContents.executeJavaScript(
+        'window.textCompareFlushDrafts?.() ?? true',
+      ).catch(() => false);
+      if (current.isDestroyed()) return;
+      if (!protectedDraft) {
+        const { response } = await dialog.showMessageBox(current, {
+          type: 'warning', message: '当前草稿尚未备份', detail: '继续编辑可以保留当前输入，再试一次自动保存。',
+          buttons: ['继续编辑', '放弃未备份内容并关闭'], defaultId: 0, cancelId: 0,
+        });
+        if (response === 0 || current.isDestroyed()) return;
+      }
+      approvedClose = current;
+      proceed(current);
+    } finally {
+      if (preparingClose === current) preparingClose = undefined;
+    }
+  })().catch((error) => dialog.showErrorBox('无法关闭文本对比', error.message));
+}
 
 function fromWorkspace(event) {
   return event.sender === window?.webContents && event.senderFrame === event.sender.mainFrame;
@@ -50,8 +79,10 @@ function openWindow(page) {
   window.webContents.on('will-navigate', (event, url) => {
     if (new URL(url).origin !== new URL(service.url).origin) event.preventDefault();
   });
+  window.webContents.on('will-prevent-unload', (event) => { if (approvedClose === window) event.preventDefault(); });
   window.once('ready-to-show', () => window?.show());
-  window.on('closed', () => { window = undefined; });
+  window.on('close', (event) => closeAfterSaving(event, (current) => current.close()));
+  window.on('closed', () => { window = undefined; approvedClose = undefined; });
   return window.loadURL(url.href).then(() => true, (error) => {
     dialog.showErrorBox('无法打开文本对比', error.message);
     return false;
@@ -66,6 +97,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') app.quit();
   });
+  app.on('before-quit', (event) => closeAfterSaving(event, () => app.quit()));
   app.on('will-quit', () => service?.server?.close());
   app.whenReady().then(async () => {
     service = await startService({ openInDesktop: openWindow, discovery: bonjour() });

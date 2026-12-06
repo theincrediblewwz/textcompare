@@ -115,7 +115,7 @@ export function createMindMap({ onSelect, onEdit, onDelete, onUndo, renderBody }
     const title = heading ? heading.title || '未命名标题' : filename;
     const body = details ? sectionBody(graphSource, graph, heading) : '';
     return {
-      key, title, body, expandable: children.length > 0, w: details ? 284 : 226,
+      key, title, body, level: heading?.level, expandable: children.length > 0, w: details ? 284 : 226,
       h: detailHeight(body),
       children: collapsed.has(key) ? [] : children.map(branch),
     };
@@ -182,7 +182,7 @@ export function createMindMap({ onSelect, onEdit, onDelete, onUndo, renderBody }
     const label = h('button', {
       type: 'button', class: 'mind-node-button', 'aria-pressed': String(key === active), title,
       onclick: () => select(key),
-    }, h('span', {}, title));
+    }, node.level ? h('span', { class: 'heading-level', title: `标题层级 ${node.level}` }, String(node.level)) : null, h('span', {}, title));
     const children = h('div', { class: 'mind-card-head' }, label);
     if (node.expandable) {
       const closed = collapsed.has(key);

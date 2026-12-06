@@ -86,7 +86,7 @@ export function compareDocuments(older, newer, { includeRows = true } = {}) {
         if (!fence) fence = marker[1];
         else if (marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim()) fence = undefined;
       }
-      const match = !fence && text.match(/^ {0,3}#{1,6}[ \t]+(.+?)\s*#*\s*$/);
+      const match = !fence && text.match(/^ {0,3}#+[ \t]+(.+?)\s*#*\s*$/);
       if (match) {
         heading = match[1];
         section = undefined;

@@ -102,11 +102,11 @@ export function showStatus(message) {
   node.textContent = message;
 }
 
-export async function api(path, payload) {
+export async function api(path, payload, { keepalive, signal } = {}) {
   const options = payload === undefined ? {} : {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
   };
-  const response = await fetch(path, options);
+  const response = await fetch(path, { ...options, keepalive, signal });
   const result = await response.json();
   if (!response.ok) {
     const error = new Error(result.error || '暂时无法连接本机服务。');

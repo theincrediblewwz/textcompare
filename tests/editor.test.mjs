@@ -25,6 +25,21 @@ test('preview chunks preserve complete lists, tables, fenced code and safe rende
   assert.match(linksChanged.render(1), /href="https:\/\/example\.com\/new"/);
 });
 
+test('adding or deleting a paragraph does not invalidate later editor preview chunks', () => {
+  const source = Array.from({ length: 44 }, (_item, index) => `# 小节 ${index}\n\n公式 $x_${index}$。\n\n`).join('');
+  const prepare = createPreviewLayout(undefined, { headingAnchors: true });
+  const initial = prepare(source);
+  const tail = initial.layout.at(-1);
+  const added = prepare(source.replace('# 小节 2', '新增说明。\n\n# 小节 2'));
+  assert.equal(added.layout.at(-1).id, tail.id);
+  assert.equal(added.layout.at(-1).firstLine, tail.firstLine + 2);
+  for (const chunk of initial.layout.slice(1)) assert.ok(added.layout.some(({ id }) => id === chunk.id));
+  assert.match(added.render(0), /data-heading-level="1"/);
+  const restored = prepare(source);
+  assert.equal(restored.layout.at(-1).id, tail.id);
+  assert.equal(restored.layout.at(-1).firstLine, tail.firstLine);
+});
+
 test('formula-heavy previews typeset by requested section and preserve literal delimiters in code', () => {
   const equations = ['Use $x^2$ and \\(y^3\\).', '`$currency$` \n', '$$\n\\begin{aligned}z &= 1\\end{aligned}\n$$',
     '\\[y=x\\]', '```math\na=b\n```'];
@@ -96,6 +111,35 @@ test('heading trees ignore literal hashes, keep skipped levels and remove exactl
   const child = parent.children[1].children[0];
   assert.equal(sectionBody(source, tree, child), '子内容。\r\n\r\n');
   assert.equal(headingAtLine(tree.headings, child.line + 2), child);
+});
+
+test('deep headings share a tree and semantic levels in preview and rich editing', () => {
+  const level12 = '#'.repeat(12);
+  const level30 = '#'.repeat(30);
+  const branch = `${level12} 建模 $x$ ###\r\n\r\n本层正文。\r\n\r\n`;
+  const child = `${level30} 求解\r\n\r\n保留模型。\r\n\r\n`;
+  const source = '# 论文\r\n\r\n' + branch + child + `${level12} 讨论\r\n\r\n`
+    + '```md\r\n' + level30 + ' 代码示例\r\n```\r\n\r\n'
+    + '$$\r\n' + level30 + ' 公式源码\r\n$$\r\n\r\n'
+    + level12 + '没有空格\r\n\r\n    ' + level12 + ' 缩进代码\r\n';
+  const tree = markdownStructure(source);
+  assert.deepEqual(tree.headings.map(({ level, title }) => [level, title]), [[1, '论文'], [12, '建模 $x$'], [30, '求解'], [12, '讨论']]);
+  assert.equal(tree.headings[2].parent, tree.headings[1]);
+  assert.equal(sectionBody(source, tree, tree.headings[1]), '\r\n本层正文。\r\n\r\n');
+  assert.equal(removeSection(source, tree.headings[1]), source.replace(branch + child, ''));
+
+  const layout = createPreviewLayout(undefined, { headingAnchors: true })(source);
+  const html = layout.layout.map((_, index) => layout.render(index)).join('');
+  assert.match(html, /role="heading" aria-level="30" data-heading-level="30" data-preview-line="\d+">求解/);
+  assert.doesNotMatch(html, /<h(?:12|30)>/);
+  const original = richParser.parse(source);
+  assert.equal(original.child(1).attrs.level, 12);
+  assert.equal(original.child(1).lastChild.type.name, 'math_inline');
+  const state = EditorState.create({ schema, doc: original });
+  const position = original.child(0).nodeSize + original.child(1).nodeSize + original.child(2).nodeSize;
+  const draft = state.tr.insertText('过程', position + 3).doc;
+  assert.equal(writeRichMarkdown(source, original, draft), source.replace('求解', '求解过程'));
+  assert.ok(richParser.parse(richSerializer.serialize(original)).eq(original));
 });
 
 test('camera zoom keeps the pointer fixed and fits the board around its center', () => {

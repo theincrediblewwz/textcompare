@@ -1,5 +1,5 @@
 import { exampleSetup } from 'prosemirror-example-setup';
-import { EditorState, Selection } from 'prosemirror-state';
+import { EditorState, Selection, TextSelection } from 'prosemirror-state';
 import { Decoration, DecorationSet, EditorView } from 'prosemirror-view';
 import { renderMarkdown } from '../shared/markdown-preview.mjs';
 import { richParser, richSchema, writeRichMarkdown } from '../shared/rich-markdown.mjs';
@@ -8,7 +8,7 @@ import { formulaEditor } from './formula-editor.mjs';
 import { richToolbar } from './rich-toolbar.mjs';
 import { h } from './ui.mjs';
 
-export function createRichEditor(parent, source, { onInput, onPosition, typeset, startLine = 1 }) {
+export function createRichEditor(parent, source, { onInput, onPosition, onToggleHeading, typeset, startLine = 1 }) {
   const structure = markdownStructure(source);
   const editorSections = richSections(source, structure);
   const formula = formulaEditor(parent, typeset);
@@ -17,12 +17,7 @@ export function createRichEditor(parent, source, { onInput, onPosition, typeset,
   const content = h('div', { class: 'rich-document', 'aria-label': '所见即所得编辑区' });
   let activeEntry;
   let positionFrame;
-  const toolbar = richToolbar(() => {
-    const entry = activeEntry?.view ? activeEntry : [...mounted][0] ?? entries[0];
-    mount(entry);
-    activeEntry = entry;
-    return entry.view;
-  }, (view) => {
+  const toolbar = richToolbar(viewAtCaret, (view) => {
     formula.insert((latex, display) => {
       const type = richSchema.nodes[display ? 'math_block' : 'math_inline'];
       const node = type.create({ latex, delimiter: display ? '$$' : '\\(' });
@@ -31,12 +26,12 @@ export function createRichEditor(parent, source, { onInput, onPosition, typeset,
     });
   });
   reader.append(content);
-  parent.prepend(toolbar.bar, reader, toolbar.dialog);
+  parent.prepend(toolbar.bar, reader, ...toolbar.dialogs);
   const entries = editorSections.map((part) => {
     const node = h('section', { class: 'rich-piece' });
     node.style.minHeight = part.height + 'px';
     return { ...part, node, text: part.source, lines: lineOffsets(part.source).length - 1,
-      localFolds: [], decorations: DecorationSet.empty };
+      localFolds: [], headings: new Map(), decorations: DecorationSet.empty };
   });
   const fragment = document.createDocumentFragment();
   for (const entry of entries) fragment.append(entry.node);
@@ -54,6 +49,14 @@ export function createRichEditor(parent, source, { onInput, onPosition, typeset,
     }
     refresh();
   }, { root: reader, rootMargin: '280px 0px' });
+
+  function viewAtCaret() {
+    const entry = activeEntry && !activeEntry.node.hidden ? activeEntry : [...mounted][0] ?? entries.find(({ node }) => !node.hidden);
+    if (!entry) return;
+    mount(entry);
+    activeEntry = entry;
+    return entry.view;
+  }
 
   function write(entry) {
     if (entry.dirty) {
@@ -97,17 +100,32 @@ export function createRichEditor(parent, source, { onInput, onPosition, typeset,
   }
 
   function decorations(entry) {
-    if (!entry.localFolds.length) return DecorationSet.empty;
+    if (!entry.localFolds.length && !entry.headings.size) return DecorationSet.empty;
     const blocks = blocksIn(entry);
     if (blocks.length !== entry.state.doc.childCount) return DecorationSet.empty;
-    const hidden = [];
+    const display = [];
     entry.state.doc.forEach((node, position, index) => {
       const block = blocks[index];
       if (entry.localFolds.some((fold) => block.from >= fold.from && block.to <= fold.to)) {
-        hidden.push(Decoration.node(position, position + node.nodeSize, { class: 'rich-folded-block' }));
+        display.push(Decoration.node(position, position + node.nodeSize, { class: 'rich-folded-block' }));
+        return;
       }
+      const heading = entry.headings.get(block.from);
+      if (node.type !== richSchema.nodes.heading || !heading || heading.to <= heading.headerTo) return;
+      const label = `${heading.folded ? '展开' : '折叠'} ${heading.title || '未命名标题'}`;
+      display.push(Decoration.widget(position + 1, () => h('button', {
+        type: 'button', class: 'rich-fold-control', contenteditable: 'false',
+        'aria-label': label, 'aria-expanded': String(!heading.folded), title: label,
+        'data-fold-heading': heading.key,
+        onclick: () => {
+          onToggleHeading(heading.key);
+          entry.view?.dom.querySelector(`[data-fold-heading="${CSS.escape(heading.key)}"]`)?.focus({ preventScroll: true });
+        },
+      }, heading.folded ? '▸' : '▾'), {
+        side: -1, key: `fold:${heading.key}:${heading.folded}`, ignoreSelection: true, stopEvent: () => true,
+      }));
     });
-    return DecorationSet.create(entry.state.doc, hidden);
+    return DecorationSet.create(entry.state.doc, display);
   }
 
   function mount(entry) {
@@ -236,9 +254,27 @@ export function createRichEditor(parent, source, { onInput, onPosition, typeset,
     read: () => entries.map(write).join(''),
     location,
     place: reveal,
-    fold(folds) {
+    insertMarker(marker) {
+      const view = viewAtCaret();
+      if (!view) return;
+      const { head } = view.state.selection;
+      const transaction = view.state.tr.insertText(marker, head, head);
+      // A document with a selected table or equation may need a new paragraph for the marker.
+      const end = transaction.doc.resolve(transaction.mapping.map(head));
+      const after = Selection.findFrom(end, -1, true);
+      if (!transaction.docChanged || !after) return;
+      transaction.setSelection(TextSelection.create(transaction.doc, after.head - 1));
+      view.dispatch(transaction.scrollIntoView());
+      view.focus();
+    },
+    fold(folded, headings) {
+      const foldedKeys = new Set(folded.map(({ key }) => key));
+      const folds = folded.map(({ headerTo, to }) => ({ from: headerTo, to }));
+      const focusLine = content.contains(document.activeElement) ? location() : undefined;
+      const hiddenHeading = folded.find((heading) => focusLine > heading.afterLine && focusLine <= heading.endLine);
       let from = 0;
       let first = 0;
+      let headingIndex = 0;
       for (const entry of entries) {
         const end = from + write(entry).length;
         while (folds[first] && folds[first].to <= from) first++;
@@ -248,6 +284,11 @@ export function createRichEditor(parent, source, { onInput, onPosition, typeset,
         }
         const hidden = local.some((fold) => fold.from <= 0 && fold.to >= end - from);
         entry.localFolds = local;
+        entry.headings.clear();
+        while (headings[headingIndex]?.from < end) {
+          const heading = headings[headingIndex++];
+          entry.headings.set(heading.from - from, { ...heading, folded: foldedKeys.has(heading.key) });
+        }
         entry.node.hidden = hidden;
         if (entry.view && hidden) unmount(entry);
         if (entry.view) {
@@ -256,6 +297,7 @@ export function createRichEditor(parent, source, { onInput, onPosition, typeset,
         }
         from = end;
       }
+      if (hiddenHeading) reveal(hiddenHeading.line + 1, true);
       refresh();
     },
     destroy() {
@@ -266,7 +308,7 @@ export function createRichEditor(parent, source, { onInput, onPosition, typeset,
       formula.destroy();
       for (const entry of mounted) entry.view.destroy();
       toolbar.bar.remove();
-      toolbar.dialog.remove();
+      for (const dialog of toolbar.dialogs) dialog.remove();
       reader.remove();
     },
   };

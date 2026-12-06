@@ -1,12 +1,16 @@
 import { markdown } from '@codemirror/lang-markdown';
-import { foldEffect, foldedRanges, unfoldEffect } from '@codemirror/language';
+import { foldEffect, foldedRanges, foldService, unfoldEffect } from '@codemirror/language';
 import { basicSetup, EditorView } from 'codemirror';
 import { DOCUMENT_EXTENSIONS, MAX_FILE_BYTES } from '../shared/documents.mjs';
 import { headingAtLine, markdownStructure, removeSection } from '../shared/markdown-structure.mjs';
 import { createOutline } from './editor-outline.mjs';
+import { draftRecovery } from './editor-drafts.mjs';
 import { lumenTransfers } from './lumen-view.mjs';
 import { action, api, downloadText, fileInput, h, readDocument } from './ui.mjs';
 import { createWritingPreview } from './writing-preview.mjs';
+
+const writingMarker = '【】';
+const writingPrompt = '只处理待编辑 Markdown 中的第一对【】。按其中的提示写正文，用正文替换整对括号和提示。其余内容一字不改，只输出修改后的完整 Markdown。';
 
 const editorTheme = EditorView.theme({
   '&': { height: '100%', backgroundColor: 'white', color: '#152039' },
@@ -42,34 +46,60 @@ export function writingView(record, actions) {
   let activeHeading;
   let movingCaret = false;
   let copyingDraft = false;
+  let applyingFolds = false;
   let outlineFolds = [];
   let structure;
   let structuredText;
-  let edited = record.text !== record.savedText || record.name !== record.savedName;
   let disposed = false;
   let saving = false;
   let exporting = false;
   const branchUndo = [];
+  const sourceStructures = new WeakMap();
   const livePreview = createWritingPreview(preview, (message) => notify(message, true));
   const nonce = document.querySelector('meta[name="style-nonce"]')?.content ?? '';
+
+  function sourceStructure(doc) {
+    if (!sourceStructures.has(doc)) {
+      const model = markdownStructure(doc.toString());
+      model.atFoldLine = new Map(model.headings.map((heading) => [heading.afterLine, heading]));
+      sourceStructures.set(doc, model);
+    }
+    return sourceStructures.get(doc);
+  }
+
+  function foldRange(doc, { afterLine, endLine }) {
+    return { from: doc.line(afterLine).to, to: doc.line(Math.min(endLine, doc.lines)).to };
+  }
+
   const editor = new EditorView({
     doc: record.text,
     parent: sourcePane,
     extensions: [
       basicSetup, markdown(), editorTheme, EditorView.lineWrapping, EditorView.cspNonce.of(nonce),
+      foldService.of((state, start) => {
+        const line = state.doc.lineAt(start);
+        if (!/^ {0,3}(?:#+(?:[ \t]|$)|[-=]+[ \t]*$)/.test(line.text)) return null;
+        const heading = sourceStructure(state.doc).atFoldLine.get(line.number);
+        if (!heading) return null;
+        const range = foldRange(state.doc, heading);
+        return range.from < range.to ? range : null;
+      }),
       EditorView.contentAttributes.of({ 'aria-label': 'Markdown 源码编辑区', spellcheck: 'false' }),
       EditorView.updateListener.of((update) => {
         if (update.docChanged) {
           outlineFolds = outlineFolds.map(({ from, to }) => ({
             from: update.changes.mapPos(from, 1), to: update.changes.mapPos(to, -1),
           }));
-          updateDirty();
+          if (!copyingDraft) actions.changed();
           if (mode === 'split') livePreview.update(update.state.doc);
         }
         if (mode === 'split' && !movingCaret && !copyingDraft && (update.docChanged || update.selectionSet)) {
           activeLine = update.state.doc.lineAt(update.state.selection.main.head).number;
           scheduleSync();
         }
+        if (!applyingFolds && !movingCaret && mode === 'split' && update.transactions.some((transaction) => (
+          transaction.effects.some((effect) => effect.is(foldEffect) || effect.is(unfoldEffect))
+        ))) queueMicrotask(syncSourceFolds);
       }),
     ],
   });
@@ -99,13 +129,14 @@ export function writingView(record, actions) {
       copyingDraft = false;
     }
     sourceSnapshot = { doc: editor.state.doc, text };
-    updateDirty();
   }
 
+  function snapshot() { return { name: fileName.value, text: rich ? rich.read() : sourceText() }; }
+
   function readDraft() {
-    const baseName = fileName.value.trim() || '未命名.md';
-    const name = DOCUMENT_EXTENSIONS.test(baseName) ? baseName : baseName + '.md';
-    return { name, text: rich ? rich.read() : sourceText() };
+    const draft = snapshot();
+    const baseName = draft.name.trim() || '未命名.md';
+    return { name: DOCUMENT_EXTENSIONS.test(baseName) ? baseName : baseName + '.md', text: draft.text };
   }
 
   function notify(text, failed = false, control) {
@@ -115,7 +146,6 @@ export function writingView(record, actions) {
   }
 
   function updateControls() {
-    dirtyLabel.textContent = edited ? '尚未保存' : '';
     save.textContent = saving ? '正在保存…' : (record.id ? '保存为新版本' : '存为版本系列');
     save.disabled = saving;
     versionLabel.textContent = record.id
@@ -124,10 +154,13 @@ export function writingView(record, actions) {
     versionLabel.hidden = !record.id && !record.lumenDraftId;
   }
 
-  function updateDirty() {
-    if (edited) return;
-    edited = true;
-    updateControls();
+  function draftStatus(state, message) {
+    const labels = {
+      ready: '草稿自动保存', pending: '正在备份草稿…', saved: '草稿已自动保存', restored: '已恢复自动保存的草稿',
+      conflict: '另一窗口已更新，这份稿件已另存为备份', error: '草稿备份失败',
+    };
+    dirtyLabel.textContent = message && state === 'error' ? `${labels.error} · ${message}` : labels[state];
+    dirtyLabel.classList.toggle('draft-save-error', state === 'error');
   }
 
   const splitPanel = h('div', { class: 'writing-split' },
@@ -137,18 +170,27 @@ export function writingView(record, actions) {
   const mapPane = h('div', { class: 'writing-map-panel', hidden: true });
   const outline = createOutline({ onFold: foldHeadings, onJump: jumpToHeading });
 
+  function foldPreference() { return `textcompare:editor-folds:${actions.key()}`; }
+
+  function saveFolds(headings) {
+    try {
+      if (headings.length) localStorage.setItem(foldPreference(), JSON.stringify(headings.map(({ key }) => key)));
+      else localStorage.removeItem(foldPreference());
+    } catch { /* Folding remains available when browser preferences cannot be stored. */ }
+  }
+
   function syncDocument({ reveal = false, followPreview = false } = {}) {
     const draft = readDraft();
     if (rich) replaceSource(draft.text);
     if (draft.text !== structuredText) {
-      structure = markdownStructure(draft.text);
+      structure = draft.text.includes('\r') ? markdownStructure(draft.text) : sourceStructure(editor.state.doc);
       structuredText = draft.text;
     }
     const previous = activeHeading;
     activeHeading = headingAtLine(structure.headings, activeLine);
+    outline.update(structure);
     if (reveal) outline.reveal(activeHeading);
-    if (outlineOpen && mode !== 'map') outline.update(structure);
-    if (mode === 'split' && followPreview && previous?.key !== activeHeading?.key) {
+    if (mode === 'split' && followPreview && previous?.line !== activeHeading?.line) {
       livePreview.place((activeHeading?.line ?? 0) + 1);
     }
     mindMap?.update(draft.text, structure, draft.name, activeHeading?.key, branchUndo.at(-1)?.after === draft.text);
@@ -160,17 +202,16 @@ export function writingView(record, actions) {
   }
 
   function foldHeadings(headings) {
+    if (!structure) return;
+    saveFolds(headings);
     if (mode === 'rich') {
-      rich.fold(headings.map(({ headerTo, to }) => ({ from: headerTo, to })));
+      rich?.fold(headings, structure.headings);
       return;
     }
     const state = editor.state;
     const { doc } = state;
     const existing = foldedRanges(state);
-    const next = headings.map(({ afterLine, endLine }) => ({
-      from: doc.line(Math.min(afterLine, doc.lines)).to,
-      to: doc.line(Math.min(endLine, doc.lines)).to,
-    })).filter(({ from, to }) => from < to);
+    const next = headings.map((heading) => foldRange(doc, heading)).filter(({ from, to }) => from < to);
     const key = ({ from, to }) => from + ':' + to;
     const desired = new Set(next.map(key));
     const effects = outlineFolds.filter((range) => !desired.has(key(range))).map((range) => unfoldEffect.of(range));
@@ -180,7 +221,25 @@ export function writingView(record, actions) {
       if (!matches) effects.push(foldEffect.of(range));
     }
     outlineFolds = next;
-    if (effects.length) editor.dispatch({ effects });
+    if (effects.length) {
+      applyingFolds = true;
+      try { editor.dispatch({ effects }); }
+      finally { applyingFolds = false; }
+    }
+  }
+
+  function syncSourceFolds() {
+    if (disposed || mode !== 'split') return;
+    const { state } = editor;
+    const { doc } = state;
+    const model = sourceStructure(doc);
+    const keys = new Set();
+    foldedRanges(state).between(0, doc.length, (from, to) => {
+      const heading = model.atFoldLine.get(doc.lineAt(from).number);
+      if (heading && heading.to > heading.headerTo && foldRange(doc, heading).to === to) keys.add(heading.key);
+    });
+    syncDocument();
+    outline.setFolds(keys);
   }
 
   function jumpToHeading(heading) {
@@ -196,7 +255,7 @@ export function writingView(record, actions) {
   function placeSplit() {
     const { state } = editor;
     const line = state.doc.line(Math.min(activeLine, state.doc.lines));
-    const marker = /^ {0,3}#{1,6}[ \t]+/.exec(line.text);
+    const marker = /^ {0,3}#+[ \t]+/.exec(line.text);
     const position = line.from + (marker?.[0].length ?? 0);
     const effects = [EditorView.scrollIntoView(position, { y: 'start', yMargin: 10 })];
     foldedRanges(state).between(position, position, (from, to) => {
@@ -224,6 +283,7 @@ export function writingView(record, actions) {
     branchUndo.push({ after, from: heading.from, deleted: before.slice(heading.from, heading.to), line: heading.line + 1 });
     activeLine = (heading.parent?.line ?? Math.max(0, heading.line - 1)) + 1;
     replaceSource(after);
+    actions.changed();
     syncDocument();
     notify('已删除分支，可撤销。');
   }
@@ -234,6 +294,7 @@ export function writingView(record, actions) {
     if (!undo || text !== undo.after) return;
     branchUndo.pop();
     replaceSource(text.slice(0, undo.from) + undo.deleted + text.slice(undo.from));
+    actions.changed();
     activeLine = undo.line;
     syncDocument();
     notify('已恢复分支。');
@@ -255,6 +316,7 @@ export function writingView(record, actions) {
     mapPane.hidden = mode !== 'map';
     outline.pane.hidden = !outlineOpen || mode === 'map';
     outlineButton.hidden = mode === 'map';
+    writingTools.hidden = mode === 'map';
     for (const [name, button] of modes) button.setAttribute('aria-pressed', String(name === mode));
   }
 
@@ -276,13 +338,22 @@ export function writingView(record, actions) {
       if (next === 'split') {
         editor.requestMeasure();
         livePreview.update(editor.state.doc, 0);
-        syncDocument({ reveal: true });
+        syncDocument({ reveal: Boolean(heading) });
+        const hidden = outline.currentFolds().find((item) => activeLine > item.afterLine && activeLine <= item.endLine);
+        if (hidden) activeLine = hidden.line + 1;
+        foldHeadings(outline.currentFolds());
         placeSplit();
       } else {
         livePreview.pause();
         if (next === 'rich') {
           rich = module.createRichEditor(richPane, sourceText(), {
-            onInput: () => { updateDirty(); scheduleSync(); },
+            onInput: () => { actions.changed(); scheduleSync(); },
+            onToggleHeading: (key) => {
+              const target = structure.headings.find((item) => item.key === key);
+              if (!target) return;
+              activeLine = target.line + 1;
+              outline.toggle(target);
+            },
             onPosition(line) {
               if (mode === 'rich') {
                 activeLine = line;
@@ -305,7 +376,8 @@ export function writingView(record, actions) {
           });
           mapPane.append(mindMap.element);
         }
-        syncDocument({ reveal: true });
+        syncDocument({ reveal: Boolean(heading) });
+        foldHeadings(outline.currentFolds());
         if (next === 'map') mindMap.focus();
       }
     } catch (error) {
@@ -330,10 +402,30 @@ export function writingView(record, actions) {
     outlineOpen = !outlineOpen;
     outlineButton.setAttribute('aria-pressed', String(outlineOpen));
     outline.pane.hidden = !outlineOpen;
-    if (outlineOpen) syncDocument();
+    if (outlineOpen) { syncDocument(); outline.paint(); }
     if (mode === 'split') editor.requestMeasure();
   }, { kind: 'small' });
   outlineButton.setAttribute('aria-pressed', 'false');
+
+  const insertMarker = action('插入【】', () => {
+    if (mode === 'rich') {
+      rich?.insertMarker(writingMarker);
+    } else {
+      const position = editor.state.selection.main.head;
+      editor.dispatch({ changes: { from: position, insert: writingMarker },
+        selection: { anchor: position + 1 }, scrollIntoView: true, userEvent: 'input' });
+      editor.focus();
+    }
+  }, { kind: 'small', title: '在光标处插入写作标记' });
+  const copyPrompt = action('复制 Prompt', async () => {
+    try {
+      await navigator.clipboard.writeText(writingPrompt);
+      notify('已复制 Prompt。');
+    } catch {
+      notify('暂时无法复制 Prompt，请检查剪贴板权限后重试。', true);
+    }
+  }, { kind: 'small' });
+  const writingTools = h('div', { class: 'writing-tools', role: 'group', 'aria-label': 'AI 写作' }, insertMarker, copyPrompt);
 
   function validatedDraft() {
     const draft = readDraft();
@@ -404,7 +496,6 @@ export function writingView(record, actions) {
     try {
       const draft = validatedDraft();
       if (record.id && draft.name === record.savedName && draft.text === record.savedText) {
-        edited = false;
         updateControls();
         notify('当前稿件与已保存版本一致。');
         return;
@@ -427,11 +518,25 @@ export function writingView(record, actions) {
     record.title = result.title || record.title;
     record.savedText = draft.text;
     record.savedName = draft.name;
-    const current = readDraft();
-    edited = current.text !== draft.text || current.name !== draft.name;
     updateControls();
+    saveFolds(outline.currentFolds());
     notify(`已保存为 v${result.number}。`);
   }
+
+  function restore(document) {
+    const previousMode = mode;
+    closeRich();
+    if (previousMode === 'rich') displayMode('split');
+    fileName.value = document.name;
+    replaceSource(document.text);
+    activeLine = 1;
+    actions.changed();
+    syncDocument();
+    notify('已恢复备份，可以继续编辑。');
+    if (previousMode === 'rich') void changeMode('rich');
+  }
+
+  const recovery = draftRecovery({ key: actions.key, flush: actions.flush, restore: actions.restore, openDraft: actions.openDraft });
 
   const file = fileInput('选择要编辑的 Markdown', async (item) => {
     try {
@@ -456,7 +561,7 @@ export function writingView(record, actions) {
         h('div', { class: 'writing-modes', role: 'group', 'aria-label': '编辑模式' }, [...modes.values()]),
       ),
       h('div', { class: 'actions writing-actions' },
-        outlineButton,
+        outlineButton, recovery.button, writingTools,
         file,
         action('新建', () => actions.open({ name: '未命名.md', text: '' })),
         action('打开文件', () => file.click()),
@@ -468,19 +573,22 @@ export function writingView(record, actions) {
         save,
       ),
     ),
-    status, h('div', { class: 'writing-body' }, outline.pane, splitPanel, richPane, mapPane),
+    status, h('div', { class: 'writing-body' }, outline.pane, splitPanel, richPane, mapPane), recovery.dialog,
   );
 
-  fileName.addEventListener('input', () => { updateDirty(); scheduleSync(); });
+  fileName.addEventListener('input', () => { actions.changed(); scheduleSync(); });
   updateControls();
   displayMode('split');
+  try {
+    const remembered = JSON.parse(localStorage.getItem(foldPreference()));
+    if (Array.isArray(remembered)) outline.setFolds(new Set(remembered));
+  } catch { /* The document can still be edited and folded. */ }
+  syncDocument();
   livePreview.update(editor.state.doc, 0);
 
   return {
     element,
-    saved,
-    readDraft,
-    edited: () => edited,
+    saved, snapshot, draftStatus, restore, notify,
     destroy() {
       disposed = true;
       clearTimeout(syncTimer);

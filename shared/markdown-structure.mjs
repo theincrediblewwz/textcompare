@@ -1,4 +1,5 @@
 import { createBlockParser } from './markdown-preview.mjs';
+import { headingLevel } from './markdown-headings.mjs';
 
 const parser = createBlockParser();
 
@@ -25,7 +26,7 @@ export function markdownStructure(source) {
     blocks.push(block);
     if (token.type !== 'heading_open') continue;
 
-    const level = Number(token.tag.slice(1));
+    const level = headingLevel(token);
     while (ancestors.at(-1)?.level >= level) {
       const ancestor = ancestors.pop();
       ancestor.to = block.from;
@@ -37,7 +38,7 @@ export function markdownStructure(source) {
     const occurrence = occurrences.get(prefix) ?? 0;
     occurrences.set(prefix, occurrence + 1);
     const heading = {
-      ...block, key: `${prefix}/${occurrence}`, level, title,
+      ...block, key: `${prefix}/${occurrence}`, level, title, depth: (parent?.depth ?? -1) + 1,
       parent, children: [], headerTo: block.to, bodyTo: source.length,
       to: source.length, endLine: offsets.length,
     };

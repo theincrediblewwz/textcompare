@@ -6,17 +6,21 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { reportFilename } from '../shared/documents.mjs';
+import { MAX_FILE_BYTES, reportFilename } from '../shared/documents.mjs';
 import { createHistoryStore, RequestError } from './history.mjs';
+import { createEditorDraftStore } from './editor-drafts.mjs';
+import { SERIES_ID } from './library-files.mjs';
 import { BRIDGE_BODY_LIMIT, BRIDGE_PATH, BRIDGE_VERSION, bridgeHealth, createLumenBridge } from './lumen-bridge.mjs';
 
 const HOST = '127.0.0.1';
 const DEFAULT_PORT = 4387;
 const APP_ID = 'textcompare-local-v1';
-const STORAGE_API = 2;
+const STORAGE_API = 4;
 const runFile = promisify(execFile);
 const WEB_ROOT = fileURLToPath(new URL('../build/web/', import.meta.url));
 const MAX_REQUEST_BYTES = 64 * 1024 * 1024;
+const uuidPattern = SERIES_ID.source.slice(1, -1);
+const draftRoute = new RegExp(`^/api/editor-drafts/((?:draft|lumen)-${uuidPattern}|series-${uuidPattern}-[1-9]\\d{0,5})(?:/(${uuidPattern}))?$`);
 const TYPES = {
   '.css': 'text/css; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
@@ -79,12 +83,32 @@ async function body(request, origin, limit = MAX_REQUEST_BYTES) {
   }
 }
 
-async function serveAPI(request, response, url, store, lumen, health) {
+async function serveAPI(request, response, url, store, lumen, drafts, health) {
   const path = url.pathname;
   const method = request.method;
   if (request.headers['sec-fetch-site'] === 'cross-site') throw new RequestError(403, '请从本机打开文本对比。');
 
   if (path === '/api/health' && method === 'GET') return json(response, 200, health);
+  if (path === '/api/editor-location') {
+    if (method === 'GET') return json(response, 200, await drafts.readLocation());
+    if (method === 'POST') {
+      const { hash } = await body(request, url.origin, 512);
+      return json(response, 200, await drafts.saveLocation(hash));
+    }
+  }
+  if (path === '/api/editor-drafts' && method === 'GET') return json(response, 200, await drafts.list());
+  const draft = path.match(draftRoute);
+  if (draft) {
+    const [, key, snapshot] = draft;
+    if (method === 'GET') {
+      const entry = snapshot ? await drafts.snapshot(key, snapshot) : await drafts.read(key, !url.searchParams.has('metadata'));
+      return json(response, 200, entry);
+    }
+    if (method === 'POST' && !snapshot) {
+      const input = await body(request, url.origin, MAX_FILE_BYTES * 6 + 4096);
+      return json(response, 200, await drafts.save(key, input));
+    }
+  }
   if (path === `${BRIDGE_PATH}/health` && method === 'GET') return json(response, 200, bridgeHealth('textcompare'));
   if (path === `${BRIDGE_PATH}/import` && method === 'POST') {
     if (request.headers.origin) throw new RequestError(403, '请从 Lumen 的本机服务发送。');
@@ -183,12 +207,12 @@ async function serveAPI(request, response, url, store, lumen, health) {
   throw new RequestError(404, '找不到这个页面。');
 }
 
-async function handle(request, response, port, store, lumen, health) {
+async function handle(request, response, port, store, lumen, drafts, health) {
   const authority = `${HOST}:${port}`;
   if (request.headers.host !== authority) throw new RequestError(403, '请使用本机地址打开文本对比。');
   const url = new URL(request.url, `http://${authority}`);
   if (url.host !== authority) throw new RequestError(400, '地址不正确。');
-  if (url.pathname.startsWith('/api/')) return serveAPI(request, response, url, store, lumen, health);
+  if (url.pathname.startsWith('/api/')) return serveAPI(request, response, url, store, lumen, drafts, health);
   if (request.method !== 'GET' && request.method !== 'HEAD') throw new RequestError(405, '请求方式不支持。');
 
   const file = url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
@@ -245,9 +269,10 @@ export async function startService({
   if (published && compatible(await existingHealth(published))) return { url: serviceUrl(published), server: null };
 
   const store = createHistoryStore(dataDirectory);
+  const drafts = createEditorDraftStore(dataDirectory);
   const lumen = createLumenBridge({ dataDirectory, lumenPort, history: store, openInDesktop, discovery });
   const server = createServer((request, response) => {
-    handle(request, response, server.address().port, store, lumen, health).catch((error) => {
+    handle(request, response, server.address().port, store, lumen, drafts, health).catch((error) => {
       if (response.destroyed) return;
       if (!(error instanceof RequestError)) console.error(error);
       json(response, error.status || 500, { error: error.status ? error.message : '暂时无法读写本机数据，请重试。' });

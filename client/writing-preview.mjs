@@ -1,5 +1,54 @@
 import { h } from './ui.mjs';
 
+function retainNode(current, next) {
+  if (current.isEqualNode(next)) return true;
+  if (current.nodeType !== Node.ELEMENT_NODE || next.nodeType !== Node.ELEMENT_NODE
+      || current.localName !== next.localName || current.namespaceURI !== next.namespaceURI) return false;
+  const line = next.getAttribute('data-preview-line');
+  if (line === null || !current.hasAttribute('data-preview-line') || current.attributes.length !== next.attributes.length
+      || current.childNodes.length !== next.childNodes.length) return false;
+  if ([...current.attributes].some(({ name, namespaceURI, localName, value }) => (
+    name !== 'data-preview-line' && next.getAttributeNS(namespaceURI, localName) !== value
+  )) || [...current.childNodes].some((child, index) => !child.isEqualNode(next.childNodes[index]))) return false;
+  current.setAttribute('data-preview-line', line);
+  return true;
+}
+
+function patchNode(current, next) {
+  if (retainNode(current, next)) return;
+  if (current.nodeType === Node.TEXT_NODE && next.nodeType === Node.TEXT_NODE) {
+    current.data = next.data;
+  } else if (current.nodeType === Node.ELEMENT_NODE && next.nodeType === Node.ELEMENT_NODE
+      && current.localName === next.localName && current.namespaceURI === next.namespaceURI) {
+    for (const { namespaceURI, localName } of [...current.attributes]) {
+      if (!next.hasAttributeNS(namespaceURI, localName)) current.removeAttributeNS(namespaceURI, localName);
+    }
+    for (const { namespaceURI, localName, name, value } of next.attributes) {
+      if (current.getAttributeNS(namespaceURI, localName) !== value) current.setAttributeNS(namespaceURI, name, value);
+    }
+    patchChildren(current, next);
+  } else {
+    current.replaceWith(next);
+  }
+}
+
+function patchChildren(parent, rendered) {
+  const before = [...parent.childNodes];
+  const after = [...rendered.childNodes];
+  let start = 0;
+  let oldEnd = before.length;
+  let newEnd = after.length;
+  while (start < oldEnd && start < newEnd && retainNode(before[start], after[start])) start++;
+  while (oldEnd > start && newEnd > start && retainNode(before[oldEnd - 1], after[newEnd - 1])) {
+    oldEnd--;
+    newEnd--;
+  }
+  const shared = Math.min(oldEnd, newEnd);
+  for (let index = start; index < shared; index++) patchNode(before[index], after[index]);
+  for (let index = shared; index < oldEnd; index++) before[index].remove();
+  for (let index = shared; index < newEnd; index++) parent.insertBefore(after[index], before[oldEnd] ?? null);
+}
+
 export function createWritingPreview(pane, onError) {
   const worker = new Worker('/assets/preview-worker.js', { type: 'module' });
   const byNode = new Map();
@@ -13,6 +62,7 @@ export function createWritingPreview(pane, onError) {
   let layoutRevision;
   let pendingDocument;
   let inFlight = false;
+  let preferRender = false;
   let active = true;
   let failed = false;
   let timer;
@@ -31,7 +81,7 @@ export function createWritingPreview(pane, onError) {
         leaving.delete(entry);
       } else {
         nearby.delete(entry);
-        if (entry.mounted) leaving.add(entry);
+        if (entry.renderedId !== undefined) leaving.add(entry);
       }
     }
     requestFrame();
@@ -41,8 +91,20 @@ export function createWritingPreview(pane, onError) {
     if (frame === undefined) frame = requestAnimationFrame(reconcile);
   }
 
+  function sendDocument() {
+    const { revision, doc } = pendingDocument;
+    pendingDocument = undefined;
+    inFlight = true;
+    preferRender = false;
+    worker.postMessage({ type: 'document', revision, text: doc.toString() });
+  }
+
   function reconcile() {
     frame = undefined;
+    if (!active || failed) {
+      leaving.clear();
+      return;
+    }
     if (leaving.size) {
       const measured = [...leaving].map((entry) => [entry, entry.node.getBoundingClientRect().height]);
       leaving.clear();
@@ -50,23 +112,18 @@ export function createWritingPreview(pane, onError) {
         if (height) entry.height = height;
         entry.node.style.minHeight = `${entry.height}px`;
         entry.node.replaceChildren();
-        entry.mounted = false;
+        entry.renderedId = undefined;
       }
     }
-    if (!active || failed || inFlight) return;
-    if (pendingDocument) {
-      worker.postMessage(pendingDocument);
-      pendingDocument = undefined;
-      inFlight = true;
-      return;
-    }
-    if (layoutRevision !== revision) return;
+    if (inFlight) return;
+    const documentReady = pendingDocument && timer === undefined;
+    if (documentReady && !preferRender) return sendDocument();
 
     const viewport = pane.getBoundingClientRect();
     let next;
     let nearest = Infinity;
     for (const entry of nearby) {
-      if (entry.mounted || entry.failed) continue;
+      if (entry.renderedId === entry.id || entry.failed) continue;
       const box = entry.node.getBoundingClientRect();
       let distance = Math.max(0, box.top - viewport.top);
       if (box.bottom <= viewport.top) distance = viewport.height + viewport.top - box.bottom;
@@ -76,18 +133,22 @@ export function createWritingPreview(pane, onError) {
     }
     if (next) {
       inFlight = true;
-      worker.postMessage({ type: 'render', revision, index: next.index });
+      preferRender = false;
+      worker.postMessage({ type: 'render', revision: layoutRevision, index: next.index });
+    } else if (documentReady) {
+      sendDocument();
     }
   }
 
   function restorePosition() {
     if (jump === undefined || layoutRevision !== revision || !entries.length) return;
     const entry = entries.find(({ lastLine }) => jump < lastLine) ?? entries.at(-1);
-    const heading = entry.mounted && entry.node.querySelector(`[data-preview-line="${jump - entry.firstLine}"]`);
+    const ready = entry.renderedId === entry.id;
+    const heading = ready && entry.node.querySelector(`[data-preview-line="${jump - entry.firstLine}"]`);
     const target = heading || entry.node;
     const distance = target.getBoundingClientRect().top - pane.getBoundingClientRect().top - 16;
     pane.scrollTop += distance;
-    if (entry.mounted) jump = undefined;
+    if (ready) jump = undefined;
   }
 
   function applyLayout(layout) {
@@ -98,28 +159,39 @@ export function createWritingPreview(pane, onError) {
     while (prefix < sharedLength && before[prefix].id === layout[prefix].id) prefix++;
     while (suffix < sharedLength - prefix && before.at(-1 - suffix).id === layout.at(-1 - suffix).id) suffix++;
 
-    const end = before.length - suffix;
-    const anchor = before[end]?.node ?? null;
+    const oldEnd = before.length - suffix;
+    const newEnd = layout.length - suffix;
+    const shared = Math.min(oldEnd, newEnd);
+    const anchor = before[oldEnd]?.node ?? null;
     const fragment = document.createDocumentFragment();
-    const added = layout.slice(prefix, layout.length - suffix).map(({ id, height }, index) => {
+    const added = layout.slice(shared, newEnd).map(({ id, height }) => {
       const node = h('section', { class: 'preview-chunk' });
       node.style.minHeight = `${height}px`;
       fragment.append(node);
-      return { id, height, node, index: prefix + index };
+      return { id, height, node };
     });
     placeholder.remove();
     pane.insertBefore(fragment, anchor);
-    for (const entry of before.slice(prefix, end)) {
+    for (const entry of before.slice(shared, oldEnd)) {
       observer.unobserve(entry.node);
       byNode.delete(entry.node);
       nearby.delete(entry);
       leaving.delete(entry);
       entry.node.remove();
     }
-    entries = [...before.slice(0, prefix), ...added, ...before.slice(end)];
+    // Keep the last rendered content in edited chunks until their new HTML arrives.
+    entries = [...before.slice(0, shared), ...added, ...before.slice(oldEnd)];
     for (let index = 0; index < entries.length; index++) {
-      const { firstLine, lastLine } = layout[index];
-      Object.assign(entries[index], { index, firstLine, lastLine });
+      const entry = entries[index];
+      const { id, height, firstLine, lastLine } = layout[index];
+      if (entry.id !== id) {
+        entry.failed = false;
+        if (entry.renderedId === undefined) {
+          entry.height = height;
+          entry.node.style.minHeight = `${height}px`;
+        }
+      }
+      Object.assign(entry, { id, index, firstLine, lastLine });
     }
     for (const entry of added) {
       byNode.set(entry.node, entry);
@@ -145,21 +217,24 @@ export function createWritingPreview(pane, onError) {
       return;
     }
     inFlight = false;
-    if (active && data.revision === revision) {
+    if (active) {
       if (data.type === 'layout') {
-        layoutRevision = revision;
+        layoutRevision = data.revision;
+        preferRender = true;
         applyLayout(data.layout);
         restorePosition();
-      } else if (data.type === 'chunk') {
+      } else if (data.type === 'chunk' && data.revision === layoutRevision) {
         const entry = entries[data.index];
         if (nearby.has(entry)) {
-          entry.node.innerHTML = data.html;
+          const rendered = document.createElement('template');
+          rendered.innerHTML = data.html;
+          patchChildren(entry.node, rendered.content);
           entry.node.style.removeProperty('min-height');
-          entry.mounted = true;
+          entry.renderedId = entry.id;
           restorePosition();
         }
-      } else {
-        if (entries[data.index]) entries[data.index].failed = true;
+      } else if (data.type === 'error') {
+        if (data.revision === layoutRevision && entries[data.index]) entries[data.index].failed = true;
         onError(data.error);
       }
     }
@@ -203,17 +278,22 @@ export function createWritingPreview(pane, onError) {
     },
     update(doc, delay = 60) {
       active = true;
-      const next = ++revision;
-      pendingDocument = undefined;
-      clearTimeout(timer);
-      timer = setTimeout(() => {
-        pendingDocument = { type: 'document', revision: next, text: doc.toString() };
+      pendingDocument = { revision: ++revision, doc };
+      if (delay === 0) {
+        clearTimeout(timer);
+        timer = undefined;
         requestFrame();
-      }, delay);
+      } else if (timer === undefined) {
+        timer = setTimeout(() => {
+          timer = undefined;
+          requestFrame();
+        }, delay);
+      }
     },
     pause() {
       active = false;
       clearTimeout(timer);
+      timer = undefined;
       pendingDocument = undefined;
     },
     destroy() {

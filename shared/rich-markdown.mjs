@@ -2,7 +2,9 @@ import { tex } from '@mdit/plugin-tex';
 import MarkdownIt from 'markdown-it';
 import { MarkdownParser, MarkdownSerializer, defaultMarkdownParser, defaultMarkdownSerializer, schema as basic } from 'prosemirror-markdown';
 import { Schema } from 'prosemirror-model';
+import { MAX_FILE_BYTES } from './documents.mjs';
 import { lineOffsets, markdownStructure } from './markdown-structure.mjs';
+import { deepHeadings, headingAttributes, headingLevel } from './markdown-headings.mjs';
 import { richSource } from './rich-source.mjs';
 
 function formulaSpec(inline) {
@@ -17,7 +19,18 @@ function formulaSpec(inline) {
   };
 }
 
-const nodes = basic.spec.nodes.update('heading', { ...basic.spec.nodes.get('heading'), content: 'inline*' })
+const heading = basic.spec.nodes.get('heading');
+const nodes = basic.spec.nodes.update('heading', {
+  ...heading, content: 'inline*',
+  toDOM: ({ attrs: { level } }) => level > 6 ? ['div', headingAttributes(level), 0] : [`h${level}`, { 'data-heading-level': level }, 0],
+  parseDOM: [...heading.parseDOM, {
+    tag: 'div[data-heading-level]',
+    getAttrs(dom) {
+      const level = Number(dom.getAttribute('data-heading-level'));
+      return Number.isSafeInteger(level) && level > 6 && level <= MAX_FILE_BYTES ? { level } : false;
+    },
+  }],
+})
   .addBefore('text', 'math_inline', formulaSpec(true)).append({
     math_block: formulaSpec(false),
     markdown_table: {
@@ -31,7 +44,7 @@ export const richSchema = new Schema({
   marks: basic.spec.marks.addToEnd('strike', { parseDOM: [{ tag: 's' }, { tag: 'del' }], toDOM: () => ['s', 0] }),
 });
 
-const tokenizer = new MarkdownIt('commonmark', { html: false }).enable(['table', 'strikethrough'])
+const tokenizer = new MarkdownIt('commonmark', { html: false }).enable(['table', 'strikethrough']).use(deepHeadings)
   .use(tex, { delimiters: 'all', render: () => '' });
 tokenizer.core.ruler.after('block', 'rich_blocks', (state) => {
   const result = [];
@@ -60,6 +73,7 @@ const mathAttrs = (token) => ({
 });
 export const richParser = new MarkdownParser(richSchema, tokenizer, {
   ...defaultMarkdownParser.tokens,
+  heading: { block: 'heading', getAttrs: (token) => ({ level: headingLevel(token) }) },
   math_inline: { node: 'math_inline', getAttrs: mathAttrs },
   math_block: { node: 'math_block', getAttrs: mathAttrs },
   markdown_table: { node: 'markdown_table', getAttrs: (token) => ({ source: token.content }) },

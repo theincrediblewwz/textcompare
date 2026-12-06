@@ -1,4 +1,5 @@
 import { editorLink, historyLink, historyView, openSeriesDialog, versionPath } from './history-view.mjs';
+import { createDraftSaver, draftPath, draftsPath, saveEditorDraft, standaloneDraft } from './editor-drafts.mjs';
 import { lumenReview } from './lumen-view.mjs';
 import { counts, exportReport, exportSeriesReport, reportView } from './report-view.mjs';
 import { settingsView } from './settings-view.mjs';
@@ -9,6 +10,8 @@ if (new URLSearchParams(location.search).get('window') === 'mac') {
 }
 
 const workspace = document.getElementById('workspace');
+const editorNav = document.getElementById('nav-editor');
+const editorLocationPath = '/api/editor-location';
 const olderRole = '旧版';
 const newerRole = '新版';
 const pageSize = 400;
@@ -26,16 +29,20 @@ let savedRevision;
 let reportMessage;
 let historyState = { loading: true };
 let writing;
+let lastWritingHash;
+let writingLocationSave = Promise.resolve();
 let writingRequest = 0;
 let writingError = '';
 let review;
-const drafts = new Map();
+const pendingDrafts = new Map();
+const compareSlots = new Map();
 
 const worker = new Worker('/assets/compare-worker.js', { type: 'module' });
 
-function route() {
-  const [page, id, number] = location.hash.slice(1).split('/');
+function route(hash = location.hash) {
+  const [page, id, number] = hash.slice(1).split('/');
   if (page === 'editor' && id === 'lumen' && number) return { page, lumenDraft: number };
+  if (page === 'editor' && id === 'draft' && number) return { page, draftId: number };
   if (page === 'history' || page === 'editor') return { page, id, number: Number(number) };
   if (page === 'lumen') return { page, id, returnId: number };
   return { page: page === 'report' || page === 'settings' ? page : 'compare' };
@@ -302,66 +309,99 @@ async function loadHistory(showLoading = true) {
   }
 }
 
+function savePending(key, entry, keepalive = false) {
+  entry.work = entry.backup.flush({ document: entry.document, keepalive }).then((saved) => {
+    if (saved && pendingDrafts.get(key) === entry) pendingDrafts.delete(key);
+    return saved;
+  });
+  return entry.work;
+}
+
+function protectWriting({ key, backup, controller }) {
+  if (!backup.pending()) return;
+  const entry = { backup, document: controller.snapshot() };
+  pendingDrafts.set(key, entry);
+  void savePending(key, entry);
+}
+
 function leaveWriting() {
   if (!writing) return;
-  const { controller, key, record } = writing;
-  if (!record.id || controller.edited()) {
-    const draft = controller.readDraft();
-    drafts.set(key, { ...record, ...draft });
-  } else {
-    drafts.delete(key);
-  }
-  controller.destroy();
+  protectWriting(writing);
+  writing.controller.destroy();
   writing = undefined;
 }
 
-function startDraft(document, compareSlot) {
-  const previous = drafts.get('#editor');
-  const changingDraft = writing?.key === '#editor'
-    ? writing.controller.edited()
-    : previous && (previous.text !== previous.savedText || previous.name !== previous.savedName);
-  if (changingDraft && !window.confirm('替换当前未保存的独立稿件？')) return;
-  leaveWriting();
-  drafts.set('#editor', { ...document, savedText: document.text, savedName: document.name, compareSlot });
-  if (location.hash === '#editor') void loadWriting(route());
-  else location.hash = '#editor';
+async function startDraft(document, compareSlot) {
+  try {
+    const key = `draft-${crypto.randomUUID()}`;
+    await saveEditorDraft(key, null, document);
+    if (compareSlot) compareSlots.set(key, compareSlot);
+    location.hash = standaloneDraft(key);
+  } catch (failure) {
+    if (writing) writing.controller.notify(failure.message, true);
+    else announceError(failure.message);
+  }
+}
+
+function bindDraft(entry, revision, initial) {
+  entry.backup = createDraftSaver({ key: entry.key, revision, initial,
+    read: entry.controller.snapshot, onStatus: entry.controller.draftStatus });
+}
+
+function rememberWriting(hash) {
+  lastWritingHash = hash;
+  editorNav.href = hash;
+  writingLocationSave = writingLocationSave.then(() => api(editorLocationPath, { hash }, {
+    keepalive: true, signal: AbortSignal.timeout(2500),
+  })).catch(() => {
+    if (writing?.hash === hash) writing.controller.notify('暂时无法记住这篇文档的编辑位置。', true);
+  });
 }
 
 function storedWriting(entry, result, draft, title) {
-  const lastKey = entry.key;
-  const key = editorLink(result.id, result.number);
-  const active = writing === entry;
-  const savedDraft = !active ? drafts.get(lastKey) : null;
-  if (savedDraft) {
-    drafts.set(key, { ...savedDraft, id: result.id, number: result.number, latest: result.number,
-      title, savedName: draft.name, savedText: draft.text });
-  }
-  drafts.delete(lastKey);
-  entry.key = key;
-  if (active) {
-    entry.controller.saved({ ...result, title }, draft);
-    window.history.replaceState(null, '', key);
-  }
+  if (writing !== entry) return;
+  protectWriting(entry);
+  entry.key = `series-${result.id}-${result.number}`;
+  entry.hash = editorLink(result.id, result.number);
+  entry.controller.saved({ ...result, title }, draft);
+  bindDraft(entry, null, draft);
+  const visible = entry.controller.snapshot();
+  if (visible.text !== draft.text || visible.name !== draft.name) entry.backup.changed();
+  else entry.controller.draftStatus('ready');
+  window.history.replaceState(null, '', entry.hash);
+  rememberWriting(entry.hash);
 }
 
-async function loadWriting(current) {
-  const key = current.lumenDraft ? `#editor/lumen/${current.lumenDraft}` : editorLink(current.id, current.number);
-  if (writing?.key === key) {
-    render();
-    return;
-  }
+async function loadWriting(current, resumeLast = true) {
+  const generic = !current.id && !current.lumenDraft && !current.draftId;
+  if (writing?.hash === location.hash) return;
   const ticket = ++writingRequest;
   leaveWriting();
   writingError = '';
   render();
+  let rememberedHash;
   try {
     const definition = import('./editor-view.mjs');
-    let record = drafts.get(key);
-    if (!record && current.lumenDraft) {
+    if (generic && resumeLast) {
+      rememberedHash = (await api(editorLocationPath, undefined, { signal: AbortSignal.timeout(2500) })
+        .catch((error) => {
+          if (error.status === 404) return null;
+          throw error;
+        }))?.hash;
+      if (rememberedHash) current = route(rememberedHash);
+    }
+    if (ticket !== writingRequest) return;
+    let key = current.lumenDraft ? `lumen-${current.lumenDraft}` : current.id ? `series-${current.id}-${current.number}`
+      : current.draftId ? `draft-${current.draftId}` : null;
+    key ??= (await api(draftsPath).catch(() => []))[0]?.key ?? `draft-${crypto.randomUUID()}`;
+    await pendingDrafts.get(key)?.work;
+    const loadDraft = api(draftPath(key)).catch((error) => ({ revision: null, error: error.message }));
+    let record;
+    if (current.lumenDraft) {
       const document = await api(`/api/lumen/inbox/${encodeURIComponent(current.lumenDraft)}`);
       record = { ...document, savedName: document.name, savedText: document.text, lumenDraftId: current.lumenDraft };
     }
-    if (!record && current.id) {
+    if (current.id) {
       const [series, document] = await Promise.all([
         api(`/api/series/${current.id}`), api(`${versionPath(current.id, current.number)}/document`),
       ]);
@@ -370,12 +410,26 @@ async function loadWriting(current) {
         title: series.title, id: current.id, number: current.number, latest: series.versions.at(-1).number,
       };
     }
-    record ??= { name: '未命名.md', text: '', savedName: '未命名.md', savedText: '' };
+    record ??= { name: '未命名.md', text: '', savedName: '未命名.md', savedText: '', compareSlot: compareSlots.get(key) };
+    const persisted = await loadDraft;
+    const initial = { name: persisted.current?.name ?? record.name, text: persisted.current?.text ?? record.text };
+    const queued = pendingDrafts.get(key);
+    Object.assign(record, queued?.document ?? initial);
     const { writingView } = await definition;
     if (ticket !== writingRequest || route().page !== 'editor') return;
-    const entry = { key, record };
+    const hash = rememberedHash ?? (generic ? standaloneDraft(key) : location.hash);
+    const entry = { key, hash, record };
     entry.controller = writingView(record, {
       open: startDraft,
+      openDraft: (key) => { location.hash = standaloneDraft(key); },
+      key: () => entry.key,
+      changed: () => entry.backup.changed(),
+      flush: () => entry.backup.flush(),
+      restore(document, revision) {
+        entry.backup.useRevision(revision);
+        entry.controller.restore(document);
+        void entry.backup.flush();
+      },
       apply: (document) => {
         fileReads[record.compareSlot]++;
         files[record.compareSlot] = document;
@@ -404,10 +458,19 @@ async function loadWriting(current) {
         storedWriting(entry, result, draft, record.title);
       },
     });
+    bindDraft(entry, persisted.revision, initial);
+    if (queued) {
+      pendingDrafts.delete(key);
+      entry.backup.changed();
+    } else if (persisted.error) entry.controller.draftStatus('error', persisted.error);
+    else entry.controller.draftStatus(persisted.current ? 'restored' : 'ready');
     writing = entry;
+    if (generic) window.history.replaceState(null, '', hash);
+    rememberWriting(hash);
     render();
   } catch (failure) {
     if (ticket !== writingRequest || route().page !== 'editor') return;
+    if (rememberedHash && failure.status === 404) return loadWriting(route(), false);
     writingError = failure.message;
     render();
   }
@@ -415,6 +478,7 @@ async function loadWriting(current) {
 
 function render() {
   const { page } = route();
+  editorNav.href = page === 'editor' ? location.hash : (lastWritingHash ?? editorLink());
   const active = page === 'report' ? 'compare' : page === 'lumen' ? 'history' : page;
   for (const name of ['compare', 'history', 'editor', 'settings']) {
     const link = document.getElementById(`nav-${name}`);
@@ -451,6 +515,9 @@ function render() {
 }
 
 function navigate() {
+  if (location.hash === editorLink() && lastWritingHash) {
+    window.history.replaceState(null, '', lastWritingHash);
+  }
   const current = route();
   review?.destroy();
   review = current.page === 'lumen' ? lumenReview(current, afterSave) : null;
@@ -479,11 +546,30 @@ window.addEventListener('dragover', (event) => {
 window.addEventListener('drop', (event) => {
   if (hasFiles(event)) event.preventDefault();
 });
+const draftPending = () => writing?.backup.pending() || pendingDrafts.size > 0;
+
+async function flushDrafts(keepalive = false) {
+  const writes = [...pendingDrafts].map(([key, entry]) => savePending(key, entry, keepalive));
+  if (writing?.backup.pending()) writes.push(writing.backup.flush({ keepalive }));
+  return (await Promise.all(writes)).every(Boolean);
+}
+
+window.textCompareFlushDrafts = async () => {
+  let locationSave;
+  do {
+    while (draftPending()) if (!await flushDrafts()) return false;
+    locationSave = writingLocationSave;
+    await locationSave;
+  } while (draftPending() || locationSave !== writingLocationSave);
+  return true;
+};
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && draftPending()) void flushDrafts(true);
+});
 window.addEventListener('beforeunload', (event) => {
-  const hasUnsavedDraft = [...drafts.values()].some((draft) => draft.text !== draft.savedText || draft.name !== draft.savedName);
-  if (writing?.controller.edited() || hasUnsavedDraft) {
-    event.preventDefault();
-    event.returnValue = '';
-  }
+  if (!draftPending()) return;
+  void flushDrafts(true);
+  event.preventDefault();
+  event.returnValue = '';
 });
 navigate();

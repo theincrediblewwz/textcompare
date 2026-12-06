@@ -1,7 +1,8 @@
-import { toggleMark } from 'prosemirror-commands';
+import { setBlockType, toggleMark } from 'prosemirror-commands';
 import { buildMenuItems } from 'prosemirror-example-setup';
 import { redo, undo } from 'prosemirror-history';
 import { richSchema } from '../shared/rich-markdown.mjs';
+import { MAX_FILE_BYTES } from '../shared/documents.mjs';
 import { action, h, icon } from './ui.mjs';
 
 const items = buildMenuItems(richSchema);
@@ -23,6 +24,21 @@ export function richToolbar(viewAtCaret, insertFormula) {
     ),
   );
   title.id = 'rich-address-title';
+
+  let levelTarget;
+  const levelField = h('input', { type: 'number', required: true, min: 1, max: MAX_FILE_BYTES, step: 1, 'aria-label': '标题层级' });
+  const levelDialog = h('dialog', { class: 'dialog', 'aria-labelledby': 'rich-level-title' },
+    h('form', { class: 'dialog-form', onsubmit: (event) => {
+      event.preventDefault();
+      const { state, dispatch } = levelTarget;
+      setBlockType(nodes.heading, { level: levelField.valueAsNumber })(state, dispatch);
+      levelDialog.close();
+      levelTarget.focus();
+    } },
+    h('h2', { id: 'rich-level-title' }, '设置标题层级'), h('label', { class: 'field' }, '标题层级', levelField),
+    h('div', { class: 'dialog-footer' }, action('取消', () => levelDialog.close()),
+      h('button', { class: 'button button-primary', type: 'submit' }, '应用')),
+    ));
 
   function saveAddress(event) {
     event.preventDefault();
@@ -75,9 +91,12 @@ export function richToolbar(viewAtCaret, insertFormula) {
   const menu = (label, symbol, { spec }) => item(label, symbol, (view, event) => {
     spec.run(view.state, view.dispatch, view, event);
   }, spec);
+  const currentDeep = h('option', { value: 'currentDeep', disabled: true, hidden: true });
   const types = h('select', { class: 'rich-type', 'aria-label': '段落样式', onchange: changeType },
     h('option', { value: 'makeParagraph' }, '正文'),
     Array.from({ length: 6 }, (_, index) => h('option', { value: 'makeHead' + (index + 1) }, `标题 ${index + 1}`)),
+    currentDeep,
+    h('option', { value: 'deep' }, '更多标题层级…'),
     h('option', { value: 'makeCodeBlock' }, '代码块'),
     h('optgroup', { label: '插入' },
       h('option', { value: 'image' }, '插入图片'),
@@ -89,6 +108,12 @@ export function richToolbar(viewAtCaret, insertFormula) {
     const view = viewAtCaret();
     if (!view) return;
     if (types.value === 'image') address(view, 'image');
+    else if (types.value === 'deep') {
+      levelTarget = view;
+      levelField.value = String(Math.max(7, view.state.selection.$from.parent.attrs.level ?? 7));
+      levelDialog.showModal();
+      levelField.select();
+    }
     else {
       items[types.value].spec.run(view.state, view.dispatch, view, event);
       view.focus();
@@ -115,7 +140,10 @@ export function richToolbar(viewAtCaret, insertFormula) {
     if (!view) return;
     const { state } = view;
     const current = state.selection.$from.parent;
-    types.value = current.type === nodes.heading ? 'makeHead' + current.attrs.level
+    const isDeep = current.type === nodes.heading && current.attrs.level > 6;
+    currentDeep.hidden = !isDeep;
+    if (isDeep) currentDeep.textContent = `标题 ${current.attrs.level}`;
+    types.value = current.type === nodes.heading ? isDeep ? 'currentDeep' : 'makeHead' + current.attrs.level
       : current.type === nodes.code_block ? 'makeCodeBlock' : 'makeParagraph';
     for (const { button, active, enable, select } of entries) {
       button.disabled = select?.(state) === false || enable?.(state) === false;
@@ -123,5 +151,5 @@ export function richToolbar(viewAtCaret, insertFormula) {
     }
   }
 
-  return { bar, dialog, update };
+  return { bar, dialogs: [dialog, levelDialog], update };
 }
