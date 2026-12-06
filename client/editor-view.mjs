@@ -120,8 +120,8 @@ export function writingView(record, actions) {
     save.disabled = saving;
     versionLabel.textContent = record.id
       ? `${record.title} · v${record.number}${record.number !== record.latest ? ` · 保存时与最新的 v${record.latest} 比较` : ''}`
-      : record.fromLumen ? '来自 Lumen' : '';
-    versionLabel.hidden = !record.id && !record.fromLumen;
+      : record.lumenDraftId ? '来自 Lumen' : '';
+    versionLabel.hidden = !record.id && !record.lumenDraftId;
   }
 
   function updateDirty() {
@@ -375,11 +375,16 @@ export function writingView(record, actions) {
     }
   }, { symbol: 'download' });
 
-  const sendToLumen = action('送到 Lumen', async () => {
+  const sendToLumen = action(record.lumenDraftId ? '送回原白板' : '送到 Lumen', async () => {
     sendToLumen.disabled = true;
     try {
       const document = validatedDraft();
       notify('正在连接 Lumen…');
+      if (record.lumenDraftId) {
+        const sent = await api(`/api/lumen/inbox/${encodeURIComponent(record.lumenDraftId)}/return`, { document });
+        if (!disposed) notify(sent.pending ? '已送回原白板，请在 Lumen 审阅修改。' : '这份稿件已处理或没有需要回传的正文改动。');
+        return;
+      }
       const sent = await api(lumenTransfers, {
         document, seriesId: record.id, sourceVersion: record.number, desktop: Boolean(window.textCompareDesktop),
       });

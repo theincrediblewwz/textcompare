@@ -1,6 +1,6 @@
 # TextCompare 与 Lumen 的 Markdown 联动协议 v1
 
-TextCompare 可以把当前稿件送到 Lumen 编辑，再接收回传稿并打开对比。Lumen 也可以主动把一块 Markdown 文档白板送到 TextCompare 打开，供编辑、导出或另存为系列。
+TextCompare 可以把当前稿件送到 Lumen 编辑，再接收回传稿并打开对比。Lumen 也可以主动把一块 Markdown 文档白板送到 TextCompare，编辑后可回到原白板审阅。
 
 ## 双方在线检查
 
@@ -9,7 +9,7 @@ TextCompare 可以把当前稿件送到 Lumen 编辑，再接收回传稿并打�
 | TextCompare | `http://127.0.0.1:4387` | `textcompare` |
 | Lumen | `http://127.0.0.1:4388` | `lumen` |
 
-双方都在应用运行期间监听 IPv4 回环地址 `127.0.0.1`。`GET /api/markdown-bridge/v1/health` 返回 HTTP 200 和 JSON。TextCompare 的 `app` 为 `textcompare`，并用 `acceptsLumenDrafts: true` 表明支持接收 Lumen 主动发送的独立稿件。
+双方都在应用运行期间监听 IPv4 回环地址 `127.0.0.1`。`GET /api/markdown-bridge/v1/health` 返回 HTTP 200 和 JSON。TextCompare 的 `app` 为 `textcompare`，并用 `acceptsLumenDrafts: true` 表明支持接收独立稿件。Lumen 用 `acceptsDraftReturns: true` 表明支持原白板审阅。
 
 ```json
 {"app":"lumen","protocol":"textcompare-lumen-markdown","version":1}
@@ -124,3 +124,11 @@ Lumen 先保存当前章节的改动，用整篇文档导出的同一份 Markdow
 ```
 
 Lumen 核对收稿编号与同源编辑地址。网页模式下可用系统浏览器打开验证过的 `editorUrl`。编辑器从 `GET /api/lumen/inbox/<transferId>` 读取收到的稿件，版本系列在用户明确保存时创建。
+
+## 改稿回到原白板
+
+Lumen 可以在发送独立稿件时附带 `reply`。字段和上面的回传约定相同，地址是 Lumen 的 `http://127.0.0.1:<端口>/api/markdown-bridge/v1/return`。Lumen 保留原白板的标识、正文哈希及回传凭据。TextCompare 校验地址为配置的本机 Lumen 服务，凭据保存在本机后端记录中。
+
+编辑时点击「送回原白板」，TextCompare 的后端向 `reply.url` 发送 `{transferId, returnId, document}`，以 `Authorization: Bearer <reply.token>` 绑定原稿。相同编号与稿件的重试复用已存记录。Lumen 确认收稿时返回 `transferId`、`returnId`、`accepted: true` 与 `pending`。`pending: true` 表示已进入待审队列。
+
+Lumen 在原白板展示差异，用户确认后校验当前文档版本，再保存正文和审阅状态。已有章节保留其布局和折叠状态，视野位置与放缩比例在审阅和保存过程中保持。原白板与编辑稿都改过时提示冲突，分别保留两份内容。此前收到的独立稿件可以在原白板状态相同时重新发送，补齐原传输记录的回传绑定。

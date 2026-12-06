@@ -28,6 +28,7 @@
 ## 与 Lumen 联动
 
 - 在 Lumen 的 Markdown 文档白板点「送到 TextCompare」，即可在 TextCompare 的编辑器里打开整篇稿件。需要纳入版本历史时，可以在编辑器中保存为系列。
+- 来自 Lumen 的稿件可以点「送回原白板」。Lumen 会先展示变化，确认后才更新正文。升级前收到的稿件可从原白板再发送一次，补上回传绑定。
 - 在编辑器里点「送到 Lumen」，把当前 Markdown 交给支持联动的 Lumen，在本机打开对应导图。
 - 在 Lumen 选「送回 TextCompare」后，可以和发送时的稿件对比，下载回传文件或把它存回原系列。
 - 默认使用 `127.0.0.1` 上的 `4387`（TextCompare）和 `4388`（Lumen）。[Markdown 联动协议](docs/lumen-bridge-v1.md)

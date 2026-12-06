@@ -359,7 +359,7 @@ async function loadWriting(current) {
     let record = drafts.get(key);
     if (!record && current.lumenDraft) {
       const document = await api(`/api/lumen/inbox/${encodeURIComponent(current.lumenDraft)}`);
-      record = { ...document, savedName: document.name, savedText: document.text, fromLumen: true };
+      record = { ...document, savedName: document.name, savedText: document.text, lumenDraftId: current.lumenDraft };
     }
     if (!record && current.id) {
       const [series, document] = await Promise.all([

@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { link, mkdir, readdir, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DOCUMENT_EXTENSIONS, MAX_FILE_BYTES } from '../shared/documents.mjs';
@@ -39,10 +39,12 @@ async function readTransferFile(path) {
   }
 }
 
-async function peerJSON(url, { milliseconds, statuses, document }) {
+async function peerJSON(url, { milliseconds, statuses, document, token }) {
   const response = await fetch(url, {
     signal: AbortSignal.timeout(milliseconds), redirect: 'error',
-    ...(document && { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(document) }),
+    ...(document && { method: 'POST', headers: {
+      'Content-Type': 'application/json', ...(token && { Authorization: `Bearer ${token}` }),
+    }, body: JSON.stringify(document) }),
   });
   if (!statuses.includes(response.status) || !/^application\/json(?:;|$)/i.test(response.headers.get('content-type') ?? '')) {
     await response.body?.cancel();
@@ -58,28 +60,34 @@ async function peerJSON(url, { milliseconds, statuses, document }) {
   try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { return null; }
 }
 
-async function commitDocument(directory, filename, record) {
+async function commitRecord(directory, filename, record, matches) {
   const path = join(directory, filename);
   const stage = join(directory, '.draft-' + randomUUID());
   try {
     await writeJSON(stage, record);
     await link(stage, path);
-    return true;
+    return { created: true, record };
   } catch (error) {
     if (error.code !== 'EEXIST') throw error;
-    const previous = (await readTransferFile(path)).document;
-    if (previous.name !== record.document.name || previous.text !== record.document.text) {
+    const previous = await readTransferFile(path);
+    if (!matches(previous)) {
       throw new RequestError(409, '同一个 Lumen 联动编号已用于另一份稿件。');
     }
-    return false;
+    return { created: false, record: previous };
   } finally {
     await rm(stage, { force: true });
   }
 }
 
+function commitDocument(directory, filename, record) {
+  return commitRecord(directory, filename, record, (previous) =>
+    previous.document.name === record.document.name && previous.document.text === record.document.text);
+}
+
 export function createLumenBridge({ dataDirectory, lumenPort, history, openInDesktop }) {
   const root = join(dataDirectory, 'lumen-transfers');
   const inbox = join(dataDirectory, 'lumen-inbox');
+  const replies = join(dataDirectory, 'lumen-inbox-replies');
   const lumen = `http://127.0.0.1:${lumenPort}${BRIDGE_PATH}`;
   const transferPath = (transferId) => join(root, transferId);
   const comparisonHash = (transferId, returnId) => `lumen/${transferId}${returnId ? '/' + returnId : ''}`;
@@ -97,6 +105,7 @@ export function createLumenBridge({ dataDirectory, lumenPort, history, openInDes
     if (status?.app !== expected.app || status?.protocol !== expected.protocol || status?.version !== expected.version) {
       throw new RequestError(502, 'Lumen 端口没有提供兼容的 Markdown 联动接口。请检查 Lumen 的版本。');
     }
+    return status;
   }
 
   async function getTransfer(transferId) {
@@ -153,9 +162,19 @@ export function createLumenBridge({ dataDirectory, lumenPort, history, openInDes
       throw new RequestError(400, '需要有效的 Lumen 联动编号。');
     }
     const document = markdownDocument(input.document, true);
+    const reply = input.reply;
+    if (reply !== undefined && (reply?.url !== `${lumen}/return` || typeof reply.token !== 'string' || !TOKEN.test(reply.token))) {
+      throw new RequestError(400, '原白板的本机回传地址或凭据无效。');
+    }
     await checkPeer();
     await mkdir(inbox, { recursive: true, mode: 0o700 });
-    const created = await commitDocument(inbox, `${transferId}.json`, { document });
+    const { created } = await commitDocument(inbox, `${transferId}.json`, { document });
+    if (reply) {
+      const directory = join(replies, transferId);
+      await mkdir(directory, { recursive: true, mode: 0o700 });
+      await commitRecord(directory, 'reply.json', { url: reply.url, token: reply.token }, (previous) =>
+        previous.url === reply.url && previous.token === reply.token);
+    }
     const hash = `editor/lumen/${transferId}`;
     const openedInDesktop = await openDraft(hash);
     return { status: created ? 201 : 200, payload: { transferId, accepted: true, editorUrl: `${origin}/#${hash}`, openedInDesktop } };
@@ -165,6 +184,37 @@ export function createLumenBridge({ dataDirectory, lumenPort, history, openInDes
     if (!SERIES_ID.test(transferId)) throw new RequestError(404, '找不到这份 Lumen 稿件。');
     const record = await readTransferFile(join(inbox, `${transferId}.json`));
     return record.document;
+  }
+
+  async function returnToBoard(transferId, input) {
+    await importedDocument(transferId);
+    const directory = join(replies, transferId);
+    let reply;
+    try { reply = await readJSON(join(directory, 'reply.json')); } catch (error) {
+      if (error.code === 'ENOENT') throw new RequestError(409, '请从 Lumen 的原白板再发送一次，以建立回传绑定。');
+      throw error;
+    }
+    if (reply.url !== `${lumen}/return` || typeof reply.token !== 'string' || !TOKEN.test(reply.token)) {
+      throw new RequestError(409, '原白板回传地址已变更，请从 Lumen 重新发送稿件。');
+    }
+    const document = markdownDocument(input.document);
+    const digest = createHash('sha256').update(JSON.stringify(document)).digest('hex');
+    const { record } = await commitDocument(directory, `draft-${digest}.json`, { returnId: randomUUID(), document });
+    if (!(await checkPeer()).acceptsDraftReturns) {
+      throw new RequestError(502, '请更新 Lumen 后再送回原白板。');
+    }
+    let receipt;
+    try {
+      receipt = await peerJSON(reply.url, { milliseconds: 12_000, statuses: [200, 201], token: reply.token,
+        document: { transferId, returnId: record.returnId, document: record.document } });
+    } catch {
+      throw new RequestError(504, 'Lumen 暂未确认收到稿件，可以重试。');
+    }
+    if (receipt?.transferId !== transferId || receipt?.returnId !== record.returnId || receipt?.accepted !== true
+        || typeof receipt.pending !== 'boolean') {
+      throw new RequestError(409, 'Lumen 暂未接收这份稿件。请确认原资料库已打开、原白板仍在原项目中，再重试。');
+    }
+    return { returnId: record.returnId, pending: receipt.pending };
   }
 
   async function openDraft(hash) {
@@ -185,7 +235,7 @@ export function createLumenBridge({ dataDirectory, lumenPort, history, openInDes
 
     const document = markdownDocument(input.document, true);
     const directory = transferPath(transferId);
-    const created = await commitDocument(directory, `${returnId}.json`, { returnId, document, receivedAt: new Date().toISOString() });
+    const { created } = await commitDocument(directory, `${returnId}.json`, { returnId, document, receivedAt: new Date().toISOString() });
     const openedInDesktop = transfer.desktop && await openDraft(comparisonHash(transferId, returnId));
     return { status: created ? 201 : 200, payload: { transferId, returnId, comparisonUrl: comparisonUrl(origin, transferId, returnId), openedInDesktop } };
   }
@@ -207,5 +257,5 @@ export function createLumenBridge({ dataDirectory, lumenPort, history, openInDes
     return { transferId, original, series, result };
   }
 
-  return { send, retry, returnDocument, comparison, importDocument, importedDocument };
+  return { send, retry, returnDocument, comparison, importDocument, importedDocument, returnToBoard };
 }

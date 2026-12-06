@@ -92,8 +92,12 @@ async function serveAPI(request, response, url, store, lumen) {
     const result = await lumen.importDocument(await body(request, url.origin, BRIDGE_BODY_LIMIT), url.origin);
     return json(response, result.status, result.payload);
   }
-  const lumenDraft = path.match(/^\/api\/lumen\/inbox\/([a-f0-9-]+)$/);
-  if (lumenDraft && method === 'GET') return json(response, 200, await lumen.importedDocument(lumenDraft[1]));
+  const lumenDraft = path.match(/^\/api\/lumen\/inbox\/([a-f0-9-]+)(\/return)?$/);
+  if (lumenDraft && !lumenDraft[2] && method === 'GET') return json(response, 200, await lumen.importedDocument(lumenDraft[1]));
+  if (lumenDraft?.[2] && method === 'POST') {
+    const result = await lumen.returnToBoard(lumenDraft[1], await body(request, url.origin, BRIDGE_BODY_LIMIT));
+    return json(response, 200, result);
+  }
   if (path === `${BRIDGE_PATH}/return` && method === 'POST') {
     if (request.headers.origin) throw new RequestError(403, '请从 Lumen 的本机服务回传。');
     const input = await body(request, url.origin, BRIDGE_BODY_LIMIT);

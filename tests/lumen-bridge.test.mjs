@@ -191,3 +191,40 @@ test('a Lumen-initiated draft opens in the editor and is persisted once across d
   assert.equal(repeated.value.openedInDesktop, false);
   assert.deepEqual((await request(new URL('/api/series', service.url))).value, []);
 });
+
+test('a legacy Lumen draft gains a return binding and retries the same edited snapshot after an interrupted request', async (t) => {
+  const dataDirectory = await mkdtemp(join(tmpdir(), 'textcompare-lumen-review-'));
+  const booked = [];
+  const token = 'A'.repeat(43);
+  const peer = createServer(async (incoming, outgoing) => {
+    if (incoming.url === `${BRIDGE_PATH}/health`) return json(outgoing, 200, { ...bridgeHealth('lumen'), acceptsDraftReturns: true });
+    assert.equal(incoming.headers.authorization, `Bearer ${token}`);
+    assert.equal(incoming.url, `${BRIDGE_PATH}/return`);
+    const chunks = [];
+    for await (const chunk of incoming) chunks.push(chunk);
+    const draft = JSON.parse(Buffer.concat(chunks));
+    booked.push(draft);
+    if (booked.length === 1) return outgoing.destroy();
+    return json(outgoing, 201, { transferId: draft.transferId, returnId: draft.returnId, accepted: true, pending: true });
+  });
+  const lumenPort = await listen(peer);
+  const service = await startService({ port: 0, dataDirectory, lumenPort });
+  t.after(async () => { await stop(peer); await stop(service.server); await rm(dataDirectory, { recursive: true, force: true }); });
+  const transferId = randomUUID();
+  const importPath = new URL(`${BRIDGE_PATH}/import`, service.url);
+  const editorPath = new URL(`/api/lumen/inbox/${transferId}`, service.url);
+  const returnPath = new URL(`${editorPath.pathname}/return`, service.url);
+  const body = { document: sentDraft };
+  assert.equal((await request(importPath, { body: { transferId, document: baseline } })).status, 201);
+  assert.equal((await request(returnPath, { body })).status, 409);
+  const reply = { url: `http://127.0.0.1:${lumenPort}${BRIDGE_PATH}/return`, token };
+  assert.equal((await request(importPath, { body: { transferId, document: baseline, reply } })).status, 200);
+  assert.deepEqual((await request(editorPath)).value, baseline);
+  assert.equal((await request(returnPath, { body })).status, 504);
+  const retried = await request(returnPath, { body });
+  assert.equal(retried.status, 200);
+  assert.equal(retried.value.pending, true);
+  assert.deepEqual(booked[0], booked[1]);
+  assert.deepEqual(booked[1].document, sentDraft);
+  assert.equal(retried.value.returnId, booked[0].returnId);
+});
