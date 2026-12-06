@@ -3,6 +3,7 @@ import {
 } from './history-view.mjs';
 import { createDraftSaver, draftPath, draftsPath, saveEditorDraft, standaloneDraft } from './editor-drafts.mjs';
 import { lumenReview } from './lumen-view.mjs';
+import { createReadingProgress, scrollOffset } from './reading-progress.mjs';
 import { counts, exportReport, exportSeriesReport, reportView } from './report-view.mjs';
 import { settingsView } from './settings-view.mjs';
 import { action, api, bindDropTarget, dropFile, emptyState, fileInput, h, hasFiles, icon, readDocument, showStatus } from './ui.mjs';
@@ -14,7 +15,9 @@ if (new URLSearchParams(location.search).get('window') === 'mac') {
 
 const workspace = document.getElementById('workspace');
 const editorNav = document.getElementById('nav-editor');
+const historyNav = document.getElementById('nav-history');
 const editorLocationPath = '/api/editor-location';
+const lumenHash = /^#lumen\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}(?:\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})?$/;
 const compareLabels = { older: '旧版', newer: '新版' };
 const pageSize = 400;
 const files = { older: null, newer: null };
@@ -38,7 +41,16 @@ let openingDraftRequest = 0;
 let writingError = '';
 let review;
 const pendingDrafts = new Map();
-const compareSlots = new Map();
+const reading = createReadingProgress();
+let ready = false;
+let capturePage = () => {};
+let readingTimer;
+let rememberedPage = '#compare';
+let resumedEditor;
+let lastHistoryHash = null;
+let comparisonId;
+let comparePosition = {};
+let reportPosition = {};
 
 const worker = new Worker('/assets/compare-worker.js', { type: 'module' });
 
@@ -56,13 +68,12 @@ function announceError(message) {
   render();
 }
 
-function refreshComparison() {
+function refreshComparison(paint = true) {
   const id = ++comparisonRequest;
   comparison = null;
-  visibleRows = pageSize;
   pending = Boolean(files.older && files.newer);
   if (pending) worker.postMessage({ id, older: files.older, newer: files.newer });
-  render();
+  if (paint) render();
 }
 
 const versionLabel = ({ title, number }) => `${title} · v${number}`;
@@ -92,7 +103,28 @@ function setCompareFile(slot, document) {
   reportMessage = undefined;
   if (slot === 'newer') promoted = false;
   error = '';
+  rememberComparison();
   refreshComparison();
+}
+
+function rememberComparison() {
+  comparisonId = crypto.randomUUID();
+  visibleRows = pageSize;
+  comparePosition = {};
+  reportPosition = {};
+  reportMode = 'preview';
+  storeComparison();
+}
+
+function storeComparison() {
+  reading.set('comparison', {
+    id: comparisonId, ...files, promoted,
+    savedVersion: savedRevision?.report ? {
+      id: savedRevision.id, number: savedRevision.number, base: savedRevision.report.baseVersion ?? savedRevision.number - 1,
+    } : null,
+  });
+  void reading.flush();
+  queueReading();
 }
 
 async function loadFile(slot, file) {
@@ -135,6 +167,7 @@ function promoteNewer() {
   promoted = true;
   error = '';
   showStatus('原新版已移到左侧。请在右侧导入下一版。');
+  rememberComparison();
   refreshComparison();
 }
 
@@ -228,11 +261,8 @@ function diffSurface() {
     h('div', { class: 'diff-row' }, cell(row.older), cell(row.newer)));
   const more = comparison.rows.length > visibleRows
     ? action('显示更多行', () => {
-        const surface = document.querySelector('.diff-scroll');
-        const position = surface.scrollTop;
         visibleRows += pageSize;
         render();
-        document.querySelector('.diff-scroll').scrollTop = position;
         document.querySelector('.diff-more button')?.focus({ preventScroll: true });
       })
     : null;
@@ -303,6 +333,7 @@ function afterVersionChange({ id, number }, removed) {
   if (savedRevision?.id === id) {
     savedRevision = undefined;
     reportMessage = undefined;
+    storeComparison();
   }
   showStatus(removed ? `已删除 v${number}。` : `已恢复 v${number}。`);
   if (route().page !== 'history') return;
@@ -323,11 +354,12 @@ async function compareVersion({ id, title }, number) {
     if (!current()) return;
     files.older = sources.older && { ...sources.older, history: { id, title, number: version.report?.baseVersion ?? number - 1 } };
     files.newer = { ...sources.newer, history: { id, title, number } };
-    savedRevision = { id, number, report: version.report };
+    savedRevision = version.report ? { id, number, report: version.report } : undefined;
     reportMessage = undefined;
     error = '';
     promoted = false;
     location.hash = '#compare';
+    rememberComparison();
     refreshComparison();
   } catch (failure) {
     if (!current()) return;
@@ -354,20 +386,28 @@ async function loadHistory(showLoading = true, focusSelection = false) {
       ?? series?.versions.at(-1)?.number;
     const selection = series ? await api(versionPath(series.id, number)) : null;
     if (ticket !== historyRequest || route().page !== 'history') return;
-    if (replacement) window.history.replaceState(null, '', historyLink(series.id, number));
-    const sameSeries = series?.id === historyState.series?.id;
-    const page = !series ? 0
-      : sameSeries && !showLoading && historyState.selection?.version.number === number
-        ? Math.min(historyState.page, historyPageCount(series.versions) - 1)
-        : historyPageForVersion(series.versions, number);
-    const oldScroll = sameSeries && page === historyState.page ? workspace.querySelector('.timeline-scroll')?.scrollTop : 0;
-    historyState = { list, series, selection, page };
+    capturePage();
+    const position = series && await reading.load(`history-${series.id}`);
+    if (ticket !== historyRequest || route().page !== 'history') return;
+    const sameVersion = Boolean(position && position.number === number);
+    const page = !series ? 0 : sameVersion
+      ? Math.min(position.page, historyPageCount(series.versions) - 1)
+      : historyPageForVersion(series.versions, number);
+    if (series) {
+      lastHistoryHash = historyLink(series.id, number);
+      window.history.replaceState(null, '', lastHistoryHash);
+    }
+    historyState = { list, series, selection, page,
+      position: { timeline: position?.page === page ? position.timeline : 0, top: sameVersion ? position.top : 0 } };
+    capturePage = () => {};
     render();
     const timeline = workspace.querySelector('.timeline-scroll');
-    if (timeline && oldScroll !== undefined) timeline.scrollTop = oldScroll;
     const active = timeline?.querySelector('[aria-current="true"]');
     if (focusSelection) active?.focus({ preventScroll: true });
-    if (!oldScroll || focusSelection) active?.scrollIntoView({ block: 'nearest' });
+    if (!sameVersion || focusSelection) {
+      active?.scrollIntoView({ block: 'nearest' });
+      window.scrollTo(0, historyState.position.top);
+    }
   } catch (failure) {
     if (ticket !== historyRequest || route().page !== 'history') return;
     historyState = { error: failure.message };
@@ -392,6 +432,7 @@ function protectWriting({ key, backup, controller }) {
 
 function leaveWriting() {
   if (!writing) return;
+  checkpointWriting();
   protectWriting(writing);
   writing.controller.destroy();
   writing = undefined;
@@ -400,11 +441,15 @@ function leaveWriting() {
 async function startDraft(document, compareSlot) {
   const request = ++openingDraftRequest;
   const from = location.hash;
+  const fromComparison = comparisonId;
   try {
     const key = `draft-${crypto.randomUUID()}`;
     await saveEditorDraft(key, null, document);
     if (request !== openingDraftRequest || location.hash !== from) return;
-    if (compareSlot) compareSlots.set(key, compareSlot);
+    if (compareSlot) {
+      reading.set(key, { comparisonSlot: { id: fromComparison, slot: compareSlot } });
+      void reading.flush();
+    }
     location.hash = standaloneDraft(key);
   } catch (failure) {
     if (request !== openingDraftRequest || location.hash !== from) return;
@@ -430,16 +475,20 @@ function rememberWriting(hash) {
 
 function storedWriting(entry, result, draft, title) {
   if (writing !== entry) return;
+  checkpointWriting();
   protectWriting(entry);
   entry.key = `series-${result.id}-${result.number}`;
   entry.hash = editorLink(result.id, result.number);
   entry.controller.saved({ ...result, title }, draft);
-  bindDraft(entry, null, draft);
+  const saved = { ...draft, name: result.filename };
+  bindDraft(entry, null, saved);
   const visible = entry.controller.snapshot();
-  if (visible.text !== draft.text || visible.name !== draft.name) entry.backup.changed();
+  if (visible.text !== saved.text || visible.name !== saved.name) entry.backup.changed();
   else entry.controller.draftStatus('ready');
   window.history.replaceState(null, '', entry.hash);
   rememberWriting(entry.hash);
+  rememberedPage = entry.hash;
+  queueReading();
 }
 
 async function loadWriting(current, resumeLast = true) {
@@ -470,6 +519,7 @@ async function loadWriting(current, resumeLast = true) {
     key ??= (await api(draftsPath).catch(() => []))[0]?.key ?? `draft-${crypto.randomUUID()}`;
     await pendingDrafts.get(key)?.work;
     const loadDraft = api(draftPath(key)).catch((error) => ({ revision: null, error: error.message }));
+    const loadProgress = reading.load(key);
     let record;
     if (current.lumenDraft) {
       const document = await api(`/api/lumen/inbox/${encodeURIComponent(current.lumenDraft)}`);
@@ -482,20 +532,24 @@ async function loadWriting(current, resumeLast = true) {
         title: series.title, id: current.id, number: current.number, latest: series.versions.at(-1).number,
       };
     }
-    record ??= { name: '未命名.md', text: '', savedName: '未命名.md', savedText: '', compareSlot: compareSlots.get(key) };
-    const persisted = await loadDraft;
+    record ??= { name: '未命名.md', text: '', savedName: '未命名.md', savedText: '' };
+    const [persisted, progress] = await Promise.all([loadDraft, loadProgress]);
+    record.progress = progress;
+    const comparisonSlot = progress?.comparisonSlot;
+    if (comparisonSlot?.id === comparisonId) record.compareSlot = comparisonSlot?.slot;
     const initial = { name: persisted.current?.name ?? record.name, text: persisted.current?.text ?? record.text };
     const queued = pendingDrafts.get(key);
     Object.assign(record, queued?.document ?? initial);
     const { writingView } = await definition;
     if (ticket !== writingRequest || route().page !== 'editor') return;
     const hash = redirectedHash ?? rememberedHash ?? (generic ? standaloneDraft(key) : location.hash);
-    const entry = { key, hash, record };
+    const entry = { key, hash, record, comparisonSlot };
     entry.controller = writingView(record, {
       open: startDraft,
       openDraft: (key) => { location.hash = standaloneDraft(key); },
       key: () => entry.key,
       changed: () => entry.backup.changed(),
+      progress: queueReading,
       flush: () => entry.backup.flush(),
       restore(document, revision) {
         entry.backup.useRevision(revision);
@@ -513,7 +567,7 @@ async function loadWriting(current, resumeLast = true) {
           const destinations = await api('/api/series');
           if (writing !== entry) return;
           openSeriesDialog({
-            initial: draft, destinations,
+            initial: draft, destinations, normalizeFilename: true,
             onSaved: (result) => storedWriting(entry, result, draft, result.title),
           });
           return;
@@ -521,7 +575,7 @@ async function loadWriting(current, resumeLast = true) {
         const seriesPath = `/api/series/${record.id}`;
         let result;
         try {
-          result = await api(`${seriesPath}/versions`, { document: draft, baseVersion: record.latest });
+          result = await api(`${seriesPath}/versions`, { document: draft, baseVersion: record.latest, normalizeFilename: true });
         } catch (error) {
           if (error.status !== 409) throw error;
           const series = await api(seriesPath);
@@ -538,20 +592,82 @@ async function loadWriting(current, resumeLast = true) {
     } else if (persisted.error) entry.controller.draftStatus('error', persisted.error);
     else entry.controller.draftStatus(persisted.current ? 'restored' : 'ready');
     writing = entry;
+    resumedEditor = undefined;
     if (generic || redirectedHash) window.history.replaceState(null, '', hash);
     rememberWriting(hash);
     render();
   } catch (failure) {
     if (ticket !== writingRequest || route().page !== 'editor') return;
     if (rememberedHash && failure.status === 404) return loadWriting(route(), false);
+    if (resumedEditor === location.hash && failure.status === 404) {
+      resumedEditor = undefined;
+      window.history.replaceState(null, '', '#editor');
+      return loadWriting(route(), false);
+    }
     writingError = failure.message;
     render();
   }
 }
 
+function checkpointWriting() {
+  if (!writing) return;
+  reading.set(writing.key, { ...writing.controller.progress(), comparisonSlot: writing.comparisonSlot });
+}
+
+function flushReading(keepalive = false) {
+  clearTimeout(readingTimer);
+  readingTimer = undefined;
+  if (!ready) return Promise.resolve(true);
+  capturePage();
+  checkpointWriting();
+  reading.set('workspace', { hash: rememberedPage, historyHash: lastHistoryHash,
+    comparison: comparisonId ? { id: comparisonId, rows: visibleRows, comparePosition, reportMode, reportPosition } : null });
+  return reading.flush(keepalive);
+}
+
+function queueReading() {
+  if (ready && readingTimer === undefined) readingTimer = setTimeout(() => void flushReading(), 275);
+}
+
+function mountReading(view, page) {
+  const id = comparisonId;
+  const mode = reportMode;
+  const diff = view.querySelector('.diff-scroll');
+  const timeline = view.querySelector('.timeline-scroll');
+  let top = 0;
+  capturePage = () => {};
+  if (view.classList.contains('report-page')) {
+    top = reportPosition[mode] ?? 0;
+    capturePage = () => {
+      if (id === comparisonId) reportPosition = { ...reportPosition, [mode]: scrollOffset(window.scrollY) };
+    };
+  } else if (diff) {
+    top = comparePosition.top ?? 0;
+    diff.scrollTop = comparePosition.scroll ?? 0;
+    diff.scrollLeft = comparePosition.left ?? 0;
+    capturePage = () => {
+      if (id === comparisonId) comparePosition = { top: scrollOffset(window.scrollY),
+        scroll: scrollOffset(diff.scrollTop), left: scrollOffset(diff.scrollLeft) };
+    };
+  } else if (timeline) {
+    const shown = historyState;
+    top = shown.position.top;
+    timeline.scrollTop = shown.position.timeline;
+    capturePage = () => {
+      const position = { top: scrollOffset(window.scrollY), timeline: scrollOffset(timeline.scrollTop) };
+      shown.position = position;
+      reading.set(`history-${shown.series.id}`, { number: shown.selection.version.number, page: shown.page, ...position });
+    };
+  }
+  window.scrollTo(0, top);
+  if (page === 'editor') writing?.controller.activate();
+}
+
 function render() {
   const { page } = route();
+  capturePage();
   editorNav.href = page === 'editor' ? location.hash : (lastWritingHash ?? editorLink());
+  historyNav.href = lastHistoryHash ?? '#history';
   const active = page === 'report' ? 'compare' : page === 'lumen' ? 'history' : page;
   for (const name of ['compare', 'history', 'editor', 'settings']) {
     const link = document.getElementById(`nav-${name}`);
@@ -566,7 +682,7 @@ function render() {
       compare: compareVersion,
       useVersion: useVersionForCompare,
       changed: afterVersionChange,
-      setPage: (page) => { historyState.page = page; },
+      setPage: (page) => { historyState.page = page; queueReading(); },
       reload: loadHistory,
     });
   } else if (page === 'settings') {
@@ -587,10 +703,18 @@ function render() {
   } else {
     view = compareView();
   }
-  workspace.replaceChildren(view);
+  if (workspace.firstElementChild !== view) {
+    workspace.replaceChildren(view);
+    mountReading(view, page);
+  }
+  rememberedPage = page === 'editor' ? writing?.hash ?? '#editor'
+    : page === 'history' ? lastHistoryHash ?? '#history'
+      : page === 'lumen' ? (lumenHash.test(location.hash) ? location.hash : '#history') : `#${page}`;
+  queueReading();
 }
 
 function navigate() {
+  if (!ready) return;
   if (location.hash === editorLink() && lastWritingHash) {
     window.history.replaceState(null, '', lastWritingHash);
   }
@@ -613,6 +737,7 @@ function navigate() {
 }
 
 window.addEventListener('hashchange', navigate);
+window.addEventListener('scroll', queueReading, { passive: true, capture: true });
 window.addEventListener('focus', () => {
   if (route().page !== 'history' || document.getElementById('series-dialog').open) return;
   const menu = workspace.querySelector('.version-menu');
@@ -639,15 +764,56 @@ window.textCompareFlushDrafts = async () => {
     locationSave = writingLocationSave;
     await locationSave;
   } while (draftPending() || locationSave !== writingLocationSave);
-  return true;
+  return await flushReading() ? true : 'reading-progress';
 };
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden && draftPending()) void flushDrafts(true);
+  if (!document.hidden) return;
+  if (draftPending()) void flushDrafts(true);
+  void flushReading(true);
 });
 window.addEventListener('beforeunload', (event) => {
+  void flushReading(true);
   if (!draftPending()) return;
   void flushDrafts(true);
   event.preventDefault();
   event.returnValue = '';
 });
-navigate();
+
+async function resumeWorkspace() {
+  window.history.scrollRestoration = 'manual';
+  const [previous, pair, editorLocation] = await Promise.all([reading.load('workspace'), reading.load('comparison'),
+    api(editorLocationPath, undefined, { signal: AbortSignal.timeout(2500) }).catch(() => null)]);
+  lastWritingHash = editorLocation?.hash;
+  lastHistoryHash = previous?.historyHash ?? null;
+  if (pair) {
+    comparisonId = pair.id;
+    files.older = pair.older;
+    files.newer = pair.newer;
+    promoted = pair.promoted;
+    const position = previous?.comparison;
+    if (position?.id === comparisonId) {
+      visibleRows = Math.max(pageSize, position.rows || pageSize);
+      comparePosition = position.comparePosition ?? {};
+      reportMode = position.reportMode === 'source' ? 'source' : 'preview';
+      reportPosition = position.reportPosition ?? {};
+    }
+    const version = pair.savedVersion;
+    if (version) {
+      const saved = await api(versionPath(version.id, version.number), undefined, { signal: AbortSignal.timeout(3000) }).catch(() => null);
+      if (saved?.report && (saved.report.baseVersion ?? version.number - 1) === version.base) {
+        savedRevision = { ...version, report: saved.report };
+      }
+    }
+  }
+  if (!location.hash) {
+    const hash = previous?.hash ?? lastWritingHash ?? '#compare';
+    if (hash.startsWith('#editor/')) resumedEditor = hash;
+    window.history.replaceState(null, '', hash);
+  }
+  if (route().page === 'report' && !(files.older && files.newer)) window.history.replaceState(null, '', '#compare');
+  ready = true;
+  refreshComparison(false);
+  navigate();
+}
+
+void resumeWorkspace();

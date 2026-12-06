@@ -8,10 +8,11 @@ import { numericHeading } from '../shared/markdown-headings.mjs';
 import { richParser, richSchema, writeRichMarkdown } from '../shared/rich-markdown.mjs';
 import { lineOffsets, markdownStructure, richSections } from '../shared/markdown-structure.mjs';
 import { formulaEditor } from './formula-editor.mjs';
+import { atViewportTop, scrollOffset, topBlock } from './reading-progress.mjs';
 import { richToolbar } from './rich-toolbar.mjs';
 import { h } from './ui.mjs';
 
-export function createRichEditor(parent, source, { onInput, onPosition, onToggleHeading, onHeadingLevel, typeset, renderBody, startLine = 1 }) {
+export function createRichEditor(parent, source, { onInput, onPosition, onToggleHeading, onHeadingLevel, typeset, renderBody }) {
   const structure = markdownStructure(source);
   const editorSections = richSections(source, structure);
   const formula = formulaEditor(parent, typeset);
@@ -40,6 +41,7 @@ export function createRichEditor(parent, source, { onInput, onPosition, onToggle
     return { ...part, node, text: part.source, lines: lineOffsets(part.source).length - 1,
       localFolds: [], headings: new Map(), decorations: DecorationSet.empty };
   });
+  let visibleEntries = entries;
   const fragment = document.createDocumentFragment();
   for (const entry of entries) fragment.append(entry.node);
   content.append(fragment);
@@ -81,7 +83,7 @@ export function createRichEditor(parent, source, { onInput, onPosition, onToggle
   }
 
   function location() {
-    if (!activeEntry?.state) return startLine;
+    if (!activeEntry?.state) return 1;
     let line = 1;
     for (const entry of entries) {
       if (entry === activeEntry) break;
@@ -229,43 +231,72 @@ export function createRichEditor(parent, source, { onInput, onPosition, onToggle
     });
   }
 
-  function reveal(line, focus = false) {
+  function reveal(line, focus = false, margin = 18) {
     let local = line - 1;
-    let entry = entries.find((item) => {
+    let entry;
+    let preceding;
+    for (const item of entries) {
       write(item);
-      if (local <= item.lines - (item === entries.at(-1) ? 0 : 1) && !item.node.hidden) return true;
+      if (!item.node.hidden) preceding = item;
+      if (local <= item.lines - (item === entries.at(-1) ? 0 : 1)) {
+        entry = item.node.hidden ? preceding : item;
+        if (entry && entry !== item) local = entry.lines;
+        break;
+      }
       local -= item.lines;
-      return false;
-    });
+    }
     if (!entry) {
-      entry = entries.find((item) => !item.node.hidden);
-      local = 0;
+      entry = preceding ?? visibleEntries[0];
+      local = preceding ? entry.lines : 0;
     }
     if (!entry) return;
     if (!entry.view) mount(entry);
-    const index = Math.max(0, blocksIn(entry).findIndex((block) => block.afterLine > local));
-    const block = entry.view.dom.children[index] ?? entry.node;
+    const blocks = blocksIn(entry);
+    let index = blocks.findIndex((block) => block.afterLine > local);
+    if (index < 0) index = Math.max(0, blocks.length - 1);
+    while (index > 0 && entry.view.dom.children[index]?.classList.contains('rich-folded-block')) index--;
+    const block = blocks.length === entry.state.doc.childCount ? entry.view.dom.children[index] ?? entry.node : entry.node;
     if (focus) {
       let offset = 0;
       for (let i = 0; i < index && i < entry.state.doc.childCount; i++) offset += entry.state.doc.child(i).nodeSize;
       entry.view.dispatch(entry.state.tr.setSelection(Selection.near(entry.state.doc.resolve(offset), 1)));
       entry.view.focus();
+    } else {
+      activeEntry = entry;
+      toolbar.update(entry.view);
     }
-    reader.scrollTop += block.getBoundingClientRect().top - reader.getBoundingClientRect().top - 18;
+    if (line === 0) reader.scrollTop = 0;
+    else reader.scrollTop += block.getBoundingClientRect().top - reader.getBoundingClientRect().top - margin;
+  }
+
+  function position() {
+    if (!reader.scrollTop || !visibleEntries.length) return { line: 0, offset: 0 };
+    const top = reader.getBoundingClientRect().top;
+    const entry = atViewportTop(visibleEntries, top);
+    let firstLine = 1;
+    for (const item of entries) {
+      if (item === entry) break;
+      write(item);
+      firstLine += item.lines;
+    }
+    const box = entry.node.getBoundingClientRect();
+    if (!entry.view) {
+      const portion = Math.max(0, Math.min(0.99, (top - box.top) / Math.max(1, box.height)));
+      return { line: firstLine + Math.floor(portion * entry.lines), offset: 0 };
+    }
+    const blocks = blocksIn(entry);
+    const block = blocks.length === entry.state.doc.childCount && topBlock(top, entry.view.dom.children,
+      (_node, index) => firstLine + blocks[index]?.line);
+    return block || { line: firstLine, offset: scrollOffset(box.top - top) };
   }
 
   const focusKeeper = () => refresh();
   parent.addEventListener('focusout', focusKeeper);
   for (const entry of entries) observer.observe(entry.node);
-  if (startLine > 1) reveal(startLine, true);
-  else {
-    mount(entries[0]);
-    if (entries.length === 1) entries[0].view.focus();
-  }
 
   return {
     read: () => entries.map(write).join(''),
-    location,
+    location, position,
     place: reveal,
     focus: () => viewAtCaret()?.focus(),
     headingLevel: () => viewAtCaret()?.state.selection.$from.parent.attrs.level,
@@ -319,6 +350,7 @@ export function createRichEditor(parent, source, { onInput, onPosition, onToggle
         }
         from = end;
       }
+      visibleEntries = entries.filter((entry) => !entry.node.hidden);
       if (hiddenHeading) reveal(hiddenHeading.line + 1, true);
       refresh();
     },

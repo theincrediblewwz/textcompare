@@ -95,6 +95,14 @@ export function createPreviewLayout(renderMath = renderMathSource, { headingAnch
   const blockParser = createBlockParser(renderMath);
   const inlineParser = createParser(renderMath);
   inlineParser.core.ruler.disable(blocksOnly);
+  if (headingAnchors) {
+    const mathBlock = inlineParser.renderer.rules.math_block;
+    inlineParser.renderer.rules.math_block = (tokens, index, ...args) => {
+      const line = tokens[index].attrGet('data-preview-line');
+      const html = mathBlock(tokens, index, ...args);
+      return line === null ? html : `<div data-preview-line="${line}">${html}</div>`;
+    };
+  }
   let previous = new Map();
   let previousBlocks = [];
   let previousStarts = [];
@@ -144,9 +152,8 @@ export function createPreviewLayout(renderMath = renderMathSource, { headingAnch
         if (!section.parsed) {
           if (headingAnchors) {
             for (const token of section.tokens) {
-              if (token.type !== 'heading_open') continue;
-              token.attrSet('data-heading-level', String(headingLevel(token)));
-              if (token.level === 0) token.attrSet('data-preview-line', String(token.map[0] - section.firstLine));
+              if (token.type === 'heading_open') token.attrSet('data-heading-level', String(headingLevel(token)));
+              if (token.level === 0 && token.map) token.attrSet('data-preview-line', String(token.map[0] - section.firstLine));
             }
           }
           const inline = new inlineParser.core.State('', inlineParser, environment);

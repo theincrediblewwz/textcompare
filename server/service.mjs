@@ -11,11 +11,12 @@ import { createHistoryStore, RequestError } from './history.mjs';
 import { createEditorDraftStore } from './editor-drafts.mjs';
 import { SERIES_ID } from './library-files.mjs';
 import { BRIDGE_BODY_LIMIT, BRIDGE_PATH, BRIDGE_VERSION, bridgeHealth, createLumenBridge } from './lumen-bridge.mjs';
+import { createReadingStore, readingRoute } from './reading-progress.mjs';
 
 const HOST = '127.0.0.1';
 const DEFAULT_PORT = 4387;
 const APP_ID = 'textcompare-local-v1';
-const STORAGE_API = 7;
+const STORAGE_API = 8;
 const runFile = promisify(execFile);
 const WEB_ROOT = fileURLToPath(new URL('../build/web/', import.meta.url));
 const MAX_REQUEST_BYTES = 64 * 1024 * 1024;
@@ -83,12 +84,21 @@ async function body(request, origin, limit = MAX_REQUEST_BYTES) {
   }
 }
 
-async function serveAPI(request, response, url, store, lumen, drafts, health) {
+async function serveAPI(request, response, url, store, lumen, drafts, reading, health) {
   const path = url.pathname;
   const method = request.method;
   if (request.headers['sec-fetch-site'] === 'cross-site') throw new RequestError(403, '请从本机打开文本对比。');
 
   if (path === '/api/health' && method === 'GET') return json(response, 200, health);
+  const progress = path.match(readingRoute);
+  if (progress) {
+    const [, key] = progress;
+    if (method === 'GET') return json(response, 200, await reading.read(key));
+    if (method === 'POST') {
+      await reading.save(key, await body(request, url.origin, key === 'comparison' ? MAX_REQUEST_BYTES : 512 * 1024));
+      return json(response, 200, { saved: true });
+    }
+  }
   if (path === '/api/editor-location') {
     if (method === 'GET') return json(response, 200, await drafts.readLocation());
     if (method === 'POST') {
@@ -174,7 +184,13 @@ async function serveAPI(request, response, url, store, lumen, drafts, health) {
   }
   const documentExport = path.match(/^\/api\/series\/([a-f0-9-]+)\/export-document$/);
   if (documentExport && method === 'POST') {
-    return json(response, 200, await store.exportDocument(documentExport[1], await body(request, url.origin)));
+    const input = await body(request, url.origin);
+    const { filename, path } = await store.exportDocument(documentExport[1], input);
+    let revealed;
+    if (input.reveal === true && process.platform === 'darwin') {
+      revealed = await runFile('/usr/bin/open', ['-R', path], { timeout: 5000 }).then(() => true, () => false);
+    }
+    return json(response, 200, { filename, revealed });
   }
 
   const version = path.match(/^\/api\/series\/([a-f0-9-]+)\/versions\/(\d+)(?:\/(sources|document|report\.md|source\.md|export|trash|restore|reveal))?$/);
@@ -218,12 +234,12 @@ async function serveAPI(request, response, url, store, lumen, drafts, health) {
   throw new RequestError(404, '找不到这个页面。');
 }
 
-async function handle(request, response, port, store, lumen, drafts, health) {
+async function handle(request, response, port, store, lumen, drafts, reading, health) {
   const authority = `${HOST}:${port}`;
   if (request.headers.host !== authority) throw new RequestError(403, '请使用本机地址打开文本对比。');
   const url = new URL(request.url, `http://${authority}`);
   if (url.host !== authority) throw new RequestError(400, '地址不正确。');
-  if (url.pathname.startsWith('/api/')) return serveAPI(request, response, url, store, lumen, drafts, health);
+  if (url.pathname.startsWith('/api/')) return serveAPI(request, response, url, store, lumen, drafts, reading, health);
   if (request.method !== 'GET' && request.method !== 'HEAD') throw new RequestError(405, '请求方式不支持。');
 
   const file = url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
@@ -281,9 +297,10 @@ export async function startService({
 
   const store = createHistoryStore(dataDirectory);
   const drafts = createEditorDraftStore(dataDirectory);
+  const reading = createReadingStore(dataDirectory);
   const lumen = createLumenBridge({ dataDirectory, lumenPort, history: store, openInDesktop, discovery });
   const server = createServer((request, response) => {
-    handle(request, response, server.address().port, store, lumen, drafts, health).catch((error) => {
+    handle(request, response, server.address().port, store, lumen, drafts, reading, health).catch((error) => {
       if (response.destroyed) return;
       if (!(error instanceof RequestError)) console.error(error);
       json(response, error.status || 500, { error: error.status ? error.message : '暂时无法读写本机数据，请重试。' });

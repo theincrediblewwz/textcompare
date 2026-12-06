@@ -27,10 +27,12 @@ function closeAfterSaving(event, proceed) {
         'window.textCompareFlushDrafts?.() ?? true',
       ).catch(() => false);
       if (current.isDestroyed()) return;
-      if (!protectedDraft) {
+      if (protectedDraft !== true) {
+        const reading = protectedDraft === 'reading-progress';
         const { response } = await dialog.showMessageBox(current, {
-          type: 'warning', message: '当前草稿尚未备份', detail: '继续编辑可以保留当前输入，再试一次自动保存。',
-          buttons: ['继续编辑', '放弃未备份内容并关闭'], defaultId: 0, cancelId: 0,
+          type: 'warning', message: reading ? '阅读进度尚未保存' : '当前草稿尚未备份',
+          detail: reading ? '可以回到窗口，再试一次保存当前位置和对比文件。' : '继续编辑可以保留当前输入，再试一次自动保存。',
+          buttons: ['返回窗口', reading ? '直接关闭' : '放弃未备份内容并关闭'], defaultId: 0, cancelId: 0,
         });
         if (response === 0 || current.isDestroyed()) return;
       }

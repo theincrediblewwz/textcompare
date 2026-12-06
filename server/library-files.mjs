@@ -1,5 +1,6 @@
 import { cp, lstat, mkdir, mkdtemp, open, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, extname, join } from 'node:path';
+import { MAX_STEM_BYTES } from '../shared/documents.mjs';
 import { applyVersionDelta, decodeVersionDelta, encodeVersionDelta } from './version-deltas.mjs';
 
 export class RequestError extends Error {
@@ -33,7 +34,7 @@ function safeName(value, fallback) {
     .trim().replace(/^\.+|[. ]+$/g, '');
   let name = '';
   for (const character of cleaned) {
-    if (Buffer.byteLength(name) + Buffer.byteLength(character) > 165) break;
+    if (Buffer.byteLength(name) + Buffer.byteLength(character) > MAX_STEM_BYTES) break;
     name += character;
   }
   return name.trim() || fallback;

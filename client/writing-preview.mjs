@@ -1,3 +1,4 @@
+import { atViewportTop, scrollOffset, topBlock } from './reading-progress.mjs';
 import { h } from './ui.mjs';
 
 function retainNode(current, next) {
@@ -141,14 +142,41 @@ export function createWritingPreview(pane, onError) {
   }
 
   function restorePosition() {
-    if (jump === undefined || layoutRevision !== revision || !entries.length) return;
-    const entry = entries.find(({ lastLine }) => jump < lastLine) ?? entries.at(-1);
+    if (!jump || !active || !pane.clientHeight) return;
+    if (jump.line === 0) {
+      pane.scrollTop = 0;
+      jump = undefined;
+      return;
+    }
+    if (layoutRevision !== revision || !entries.length) return;
+    const line = jump.line - 1;
+    const entry = entries.find(({ lastLine }) => line < lastLine) ?? entries.at(-1);
     const ready = entry.renderedId === entry.id;
-    const heading = ready && entry.node.querySelector(`[data-preview-line="${jump - entry.firstLine}"]`);
-    const target = heading || entry.node;
-    const distance = target.getBoundingClientRect().top - pane.getBoundingClientRect().top - 16;
+    let target = entry.node;
+    if (ready) {
+      for (const node of entry.node.querySelectorAll('[data-preview-line]')) {
+        if (Number(node.dataset.previewLine) + entry.firstLine > line) break;
+        target = node;
+      }
+    }
+    const distance = target.getBoundingClientRect().top - pane.getBoundingClientRect().top - jump.offset;
     pane.scrollTop += distance;
     if (ready) jump = undefined;
+  }
+
+  function position() {
+    if (jump) return jump;
+    if (!pane.scrollTop || !entries.length) return { line: 0, offset: 0 };
+    const top = pane.getBoundingClientRect().top;
+    const entry = atViewportTop(entries, top);
+    const block = topBlock(top, entry.node.querySelectorAll('[data-preview-line]'),
+      (node) => entry.firstLine + Number(node.dataset.previewLine) + 1);
+    if (block) return block;
+    const box = entry.node.getBoundingClientRect();
+    const fraction = Math.max(0, Math.min(0.99, (top - box.top) / Math.max(1, box.height)));
+    return fraction > 0 && entry.renderedId === undefined
+      ? { line: entry.firstLine + 1 + Math.floor((entry.lastLine - entry.firstLine) * fraction), offset: 0 }
+      : { line: entry.firstLine + 1, offset: scrollOffset(box.top - top) };
   }
 
   function applyLayout(layout) {
@@ -259,8 +287,9 @@ export function createWritingPreview(pane, onError) {
   }
 
   return {
-    place(line) {
-      jump = Math.max(0, line - 1);
+    position,
+    place(line, offset = 16) {
+      jump = { line, offset };
       restorePosition();
     },
     body: renderNodeMarkdown,

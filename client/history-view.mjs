@@ -296,7 +296,7 @@ export function historyView(state, actions) {
   );
 }
 
-export function openSeriesDialog({ pair, initial, series, destinations, onSaved }) {
+export function openSeriesDialog({ pair, initial, series, destinations, normalizeFilename, onSaved }) {
   const dialog = document.getElementById('series-dialog');
   let selected = initial ?? pair?.older;
   let reading = 0;
@@ -370,8 +370,9 @@ export function openSeriesDialog({ pair, initial, series, destinations, onSaved 
         const label = labelField.value.trim();
         const target = series ?? (destination?.value ? await api(`/api/series/${destination.value}`) : null);
         const result = await (target
-          ? api(`/api/series/${target.id}/versions`, { document: selected, label, baseVersion: target.versions.at(-1)?.number })
-          : api('/api/series', { first: selected, second: pair?.newer, title: titleField.value.trim(), label }));
+          ? api(`/api/series/${target.id}/versions`, { document: selected, label, normalizeFilename,
+            baseVersion: target.versions.at(-1)?.number })
+          : api('/api/series', { first: selected, second: pair?.newer, title: titleField.value.trim(), label, normalizeFilename }));
         dialog.close();
         showStatus(result.storageWarning ?? `已保存 v${result.number}。`);
         onSaved(target ? { ...result, title: target.title } : result);

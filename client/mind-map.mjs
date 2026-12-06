@@ -3,6 +3,7 @@ import { centerOn, fitToBounds } from '../shared/lumen-camera.mjs';
 import { branchPath, layoutTree } from '../shared/lumen-tree-layout.mjs';
 import { sectionBody } from '../shared/markdown-structure.mjs';
 import { createMindCamera } from './mind-camera.mjs';
+import { scrollOffset } from './reading-progress.mjs';
 import { action, h } from './ui.mjs';
 
 const svg = 'http://www.w3.org/2000/svg';
@@ -32,7 +33,7 @@ function mixBox(from, to, progress) {
   return { x: mix('x'), y: mix('y'), w: mix('w'), h: mix('h') };
 }
 
-export function createMindMap({ onSelect, onEdit, onDelete, onUndo, renderBody, renderHeading }) {
+export function createMindMap({ onSelect, onEdit, onDelete, onUndo, onProgress, renderBody, renderHeading }) {
   let active = base;
   let graphSource = '';
   let graph;
@@ -45,6 +46,7 @@ export function createMindMap({ onSelect, onEdit, onDelete, onUndo, renderBody, 
   let movement;
   let measureFrame;
   let titleReturn;
+  let restoredAnchor;
   const collapsed = new Set();
   const offsets = new Map();
   const mounted = new Map();
@@ -157,7 +159,7 @@ export function createMindMap({ onSelect, onEdit, onDelete, onUndo, renderBody, 
     const now = performance.now();
     const previous = displayedBoxes(now);
     const keepCards = animate && previous.size > 0;
-    const anchorKey = keepCards && !origin ? anchor(previous) : base;
+    const anchorKey = keepCards && !origin ? restoredAnchor ?? anchor(previous) : base;
     const { positions } = layoutTree(branch(), { hGap: details ? 68 : 77, vGap: details ? 17 : 14 });
     const next = new Map([...positions].map(([node, point]) => [node.key, { ...node, ...point }]));
     const before = origin ?? previous.get(anchorKey);
@@ -222,6 +224,7 @@ export function createMindMap({ onSelect, onEdit, onDelete, onUndo, renderBody, 
     }
     if (movement) camera.invalidate();
     else if (!details) titleReturn = undefined;
+    onProgress();
   }
 
   function observe(entry, element) {
@@ -413,20 +416,86 @@ export function createMindMap({ onSelect, onEdit, onDelete, onUndo, renderBody, 
     else camera.set(next);
   }
 
-  function showDetails(value) {
-    if (details === value && snapshot !== undefined) return;
-    if (value && !titleReturn) titleReturn = { origin: boxes.get(base), view: camera.view() };
+  function displayDetails(value) {
     details = value;
     titleMode.setAttribute('aria-pressed', String(!value));
     detailMode.setAttribute('aria-pressed', String(value));
     element.classList.toggle('mind-details', value);
+  }
+
+  function showDetails(value) {
+    if (details === value && snapshot !== undefined) return;
+    if (value && !titleReturn) {
+      const { x, y } = boxes.get(base);
+      titleReturn = { origin: { x, y }, view: camera.view() };
+    }
+    restoredAnchor = undefined;
+    displayDetails(value);
     arrange(true, value ? undefined : titleReturn?.origin);
     if (!value && titleReturn && camera.view() !== titleReturn.view) camera.travel(titleReturn.view);
+  }
+
+  function position() {
+    if (firstFit || !boxes.size) return;
+    const view = camera.view();
+    const { width, height } = camera.size();
+    const positions = displayedBoxes(performance.now());
+    const key = anchor(positions);
+    const box = coordinate(positions.has(key) ? key : base, positions);
+    const line = (key) => (headings.get(key)?.line ?? -1) + 1;
+    return {
+      details, selected: line(active), collapsed: [...collapsed].map(line),
+      offsets: [...offsets].map(([key, { x, y }]) => [line(key), scrollOffset(x), scrollOffset(y)]),
+      frame: { line: line(key), zoom: view.zoom,
+        x: scrollOffset(box.x * view.zoom + view.x - width / 2), y: scrollOffset(box.y * view.zoom + view.y - height / 2) },
+      titleReturn,
+    };
+  }
+
+  function restore(position) {
+    const keys = new Map([[0, base], ...graph.headings.map((heading) => [heading.line + 1, heading.key])]);
+    for (const line of position.collapsed ?? []) if (keys.has(line)) collapsed.add(keys.get(line));
+    for (const [line, x, y] of position.offsets ?? []) if (keys.has(line)) offsets.set(keys.get(line), { x, y });
+    titleReturn = position.titleReturn;
+    displayDetails(Boolean(position.details));
+    syncSelection(keys.get(position.selected));
+    arrange();
+    const { line, zoom, x, y } = position.frame;
+    const key = keys.get(line);
+    if (!boxes.has(key)) {
+      focus();
+      return;
+    }
+    const box = coordinate(key);
+    const { width, height } = camera.size();
+    camera.set({ zoom, x: width / 2 + x - box.x * zoom, y: height / 2 + y - box.y * zoom });
+    restoredAnchor = key;
+    firstFit = false;
+  }
+
+  function focus(force = false) {
+    closeMenu();
+    restoredAnchor = undefined;
+    let expanded = false;
+    for (let heading = headings.get(active)?.parent; heading; heading = heading.parent) {
+      if (collapsed.delete(heading.key)) expanded = true;
+    }
+    if (active !== base && collapsed.delete(base)) expanded = true;
+    if (expanded) arrange();
+    if (firstFit) {
+      firstFit = false;
+      fit(false, true);
+    } else locate(force);
+    camera.invalidate();
   }
 
   function closeMenu() {
     popup?.remove();
     popup = undefined;
+  }
+
+  for (const type of ['pointerdown', 'wheel', 'keydown']) {
+    element.addEventListener(type, () => { restoredAnchor = undefined; }, { capture: true, passive: true });
   }
 
   board.addEventListener('contextmenu', (event) => {
@@ -465,7 +534,7 @@ export function createMindMap({ onSelect, onEdit, onDelete, onUndo, renderBody, 
   detailMode.setAttribute('aria-pressed', 'false');
 
   return {
-    element,
+    element, position, restore, focus, wake: camera.invalidate,
     update(source, structure, name, key, canUndo) {
       const old = headings;
       headings = new Map(structure.headings.map((node) => [node.key, node]));
@@ -486,22 +555,8 @@ export function createMindMap({ onSelect, onEdit, onDelete, onUndo, renderBody, 
       snapshot = shape;
       for (const key of collapsed) if (key !== base && !headings.has(key)) collapsed.delete(key);
       for (const key of offsets.keys()) if (key !== base && !headings.has(key)) offsets.delete(key);
-      syncSelection(key, canUndo);
+      syncSelection(key === undefined ? (headings.has(active) ? active : base) : key, canUndo);
       if (rebuild) arrange();
-    },
-    focus() {
-      closeMenu();
-      let expanded = false;
-      for (let heading = headings.get(active)?.parent; heading; heading = heading.parent) {
-        if (collapsed.delete(heading.key)) expanded = true;
-      }
-      if (active !== base && collapsed.delete(base)) expanded = true;
-      if (expanded) arrange();
-      if (firstFit) {
-        firstFit = false;
-        fit(false, true);
-      } else locate(false);
-      camera.invalidate();
     },
     destroy() {
       resize.disconnect();

@@ -1,12 +1,13 @@
 import { markdown } from '@codemirror/lang-markdown';
 import { foldEffect, foldedRanges, foldService, unfoldEffect } from '@codemirror/language';
 import { basicSetup, EditorView } from 'codemirror';
-import { DOCUMENT_EXTENSIONS, MAX_FILE_BYTES } from '../shared/documents.mjs';
+import { DOCUMENT_EXTENSIONS, MAX_FILE_BYTES, versionFilename } from '../shared/documents.mjs';
 import { numericHeading } from '../shared/markdown-headings.mjs';
 import { headingAtLine, markdownStructure, removeSection } from '../shared/markdown-structure.mjs';
 import { createOutline } from './editor-outline.mjs';
 import { draftRecovery } from './editor-drafts.mjs';
 import { lumenTransfers } from './lumen-view.mjs';
+import { scrollOffset } from './reading-progress.mjs';
 import { action, api, bindDropTarget, downloadText, dropFile, fileInput, h, readDocument } from './ui.mjs';
 import { createWritingPreview } from './writing-preview.mjs';
 
@@ -40,6 +41,12 @@ export function writingView(record, actions) {
   let rich;
   let mindMap;
   let mode = 'split';
+  const savedMode = ['rich', 'map'].includes(record.progress?.mode) ? record.progress.mode : 'split';
+  const positions = { ...record.progress?.positions };
+  const jumps = { ...record.progress?.jumps };
+  let started = false;
+  let tracking = false;
+  let sourceRestore;
   let modeRequest = 0;
   let outlineOpen = false;
   let syncTimer;
@@ -115,6 +122,7 @@ export function writingView(record, actions) {
         if (mode === 'split' && !movingCaret && !copyingDraft && (update.docChanged || update.selectionSet)) {
           activeLine = update.state.doc.lineAt(update.state.selection.main.head).number;
           scheduleSync();
+          actions.progress();
         }
         if (!applyingFolds && !movingCaret && mode === 'split' && update.transactions.some((transaction) => (
           transaction.effects.some((effect) => effect.is(foldEffect) || effect.is(unfoldEffect))
@@ -191,38 +199,67 @@ export function writingView(record, actions) {
 
   function foldPreference() { return `textcompare:editor-folds:${actions.key()}`; }
 
-  function saveFolds(headings) {
-    try {
-      if (headings.length) localStorage.setItem(foldPreference(), JSON.stringify(headings.map(({ key }) => key)));
-      else localStorage.removeItem(foldPreference());
-    } catch { /* Folding remains available when browser preferences cannot be stored. */ }
+  function capturePosition() {
+    if (!tracking || !element.isConnected) return;
+    if (mode === 'split') {
+      if (sourceRestore === undefined) {
+        const { doc, selection } = editor.state;
+        const { scrollTop } = editor.scrollDOM;
+        const top = editor.scrollDOM.getBoundingClientRect().top;
+        const block = editor.lineBlockAtHeight(top - editor.documentTop);
+        positions.source = { line: scrollTop ? doc.lineAt(block.from).number : 0,
+          offset: scrollTop ? scrollOffset(editor.documentTop + block.top - top) : 0,
+          head: selection.main.head, anchor: selection.main.anchor };
+      }
+      positions.preview = livePreview.position();
+    } else if (mode === 'rich') positions.rich = rich.position();
+    else positions.map = mindMap.position();
   }
 
-  function syncDocument({ reveal = false, followPreview = false } = {}) {
+  function restoreSplit() {
+    if (positions.source) {
+      const { line, offset, head, anchor } = positions.source;
+      const { doc } = editor.state;
+      const point = doc.line(Math.max(1, Math.min(line, doc.lines))).from;
+      const selection = { head: Math.min(doc.length, head), anchor: Math.min(doc.length, anchor) };
+      activeLine = doc.lineAt(selection.head).number;
+      movingCaret = true;
+      try {
+        editor.dispatch({ selection, effects: EditorView.scrollIntoView(point, { y: 'start', yMargin: offset }) });
+      } finally { movingCaret = false; }
+      sourceRestore = requestAnimationFrame(() => {
+        sourceRestore = undefined;
+        if (mode !== 'split' || disposed) return;
+        const scroller = editor.scrollDOM;
+        if (line === 0) scroller.scrollTop = 0;
+        else scroller.scrollTop += editor.documentTop + editor.lineBlockAt(point).top - scroller.getBoundingClientRect().top - offset;
+      });
+    }
+    if (positions.preview) livePreview.place(positions.preview.line, positions.preview.offset);
+  }
+
+  function syncDocument({ reveal = false, selectMap = false } = {}) {
     const draft = readDraft();
     if (rich) replaceSource(draft.text);
     if (draft.text !== structuredText) {
       structure = draft.text.includes('\r') ? markdownStructure(draft.text) : sourceStructure(editor.state.doc);
       structuredText = draft.text;
     }
-    const previous = activeHeading;
     activeHeading = headingAtLine(structure.headings, activeLine);
     outline.update(structure);
     if (reveal) outline.reveal(activeHeading);
-    if (mode === 'split' && followPreview && previous?.line !== activeHeading?.line) {
-      livePreview.place((activeHeading?.line ?? 0) + 1);
-    }
-    mindMap?.update(draft.text, structure, draft.name, activeHeading?.key, branchUndo.at(-1)?.after === draft.text);
+    mindMap?.update(draft.text, structure, draft.name,
+      selectMap ? activeHeading?.key ?? null : undefined, branchUndo.at(-1)?.after === draft.text);
   }
 
   function scheduleSync() {
     clearTimeout(syncTimer);
-    syncTimer = setTimeout(() => syncDocument({ followPreview: true }), 95);
+    syncTimer = setTimeout(syncDocument, 95);
   }
 
   function foldHeadings(headings) {
     if (!structure) return;
-    saveFolds(headings);
+    if (tracking) actions.progress();
     if (mode === 'rich') {
       rich?.fold(headings, structure.headings);
       return;
@@ -263,7 +300,9 @@ export function writingView(record, actions) {
 
   function jumpToHeading(heading) {
     activeLine = (heading?.line ?? 0) + 1;
-    syncDocument({ reveal: true });
+    for (const target of modes.keys()) if (target !== mode) jumps[target] = activeLine;
+    syncDocument({ reveal: true, selectMap: true });
+    actions.progress();
     if (mode === 'rich') {
       rich.place(activeLine, true);
       return;
@@ -303,7 +342,7 @@ export function writingView(record, actions) {
     activeLine = (heading.parent?.line ?? Math.max(0, heading.line - 1)) + 1;
     replaceSource(after);
     actions.changed();
-    syncDocument();
+    syncDocument({ selectMap: true });
     notify('已删除分支，可撤销。');
   }
 
@@ -315,7 +354,7 @@ export function writingView(record, actions) {
     replaceSource(text.slice(0, undo.from) + undo.deleted + text.slice(undo.from));
     actions.changed();
     activeLine = undo.line;
-    syncDocument();
+    syncDocument({ selectMap: true });
     notify('已恢复分支。');
   }
 
@@ -339,7 +378,7 @@ export function writingView(record, actions) {
     for (const [name, button] of modes) button.setAttribute('aria-pressed', String(name === mode));
   }
 
-  async function changeMode(next, heading) {
+  async function changeMode(next, jump = jumps[next]) {
     const request = ++modeRequest;
     if (mode === next) return;
     const button = modes.get(next);
@@ -348,7 +387,12 @@ export function writingView(record, actions) {
       const module = next === 'rich' ? await import('./editor-rich.mjs')
         : next === 'map' && !mindMap ? await import('./mind-map.mjs') : undefined;
       if (disposed || request !== modeRequest) return;
-      if (heading) activeLine = heading.line + 1;
+      capturePosition();
+      const previous = mode;
+      const newMap = next === 'map' && !mindMap;
+      cancelAnimationFrame(sourceRestore);
+      sourceRestore = undefined;
+      if (jump) activeLine = jump;
       else if (rich) activeLine = rich.location();
       closeRich();
       clearTimeout(syncTimer);
@@ -357,11 +401,12 @@ export function writingView(record, actions) {
       if (next === 'split') {
         editor.requestMeasure();
         livePreview.update(editor.state.doc, 0);
-        syncDocument({ reveal: Boolean(heading) });
+        syncDocument({ reveal: Boolean(jump) });
         const hidden = outline.currentFolds().find((item) => activeLine > item.afterLine && activeLine <= item.endLine);
         if (hidden) activeLine = hidden.line + 1;
         foldHeadings(outline.currentFolds());
-        placeSplit();
+        if (jump || !positions.source) placeSplit();
+        else restoreSplit();
       } else {
         livePreview.pause();
         if (next === 'rich') {
@@ -382,26 +427,41 @@ export function writingView(record, actions) {
             },
             typeset: livePreview.typeset,
             renderBody: livePreview.body,
-            startLine: activeLine,
           });
         } else if (!mindMap) {
           mindMap = module.createMindMap({
             onSelect: selectHeading,
             onEdit: (target) => {
               selectHeading(target);
-              void changeMode('rich', target);
+              jumps.split = activeLine;
+              void changeMode('rich', activeLine);
             },
             onDelete: deleteBranch,
             onUndo: undoBranch,
+            onProgress: actions.progress,
             renderBody: livePreview.body,
             renderHeading: livePreview.heading,
           });
           mapPane.append(mindMap.element);
         }
-        syncDocument({ reveal: Boolean(heading) });
+        syncDocument({ reveal: Boolean(jump), selectMap: next === 'map' && (Boolean(jump) || (newMap && !positions.map)) });
         foldHeadings(outline.currentFolds());
-        if (next === 'map') mindMap.focus();
+        if (next === 'rich') {
+          const position = positions.rich;
+          if (jump || !position) rich.place(activeLine, true);
+          else rich.place(position.line, false, position.offset);
+        } else {
+          if (newMap && positions.map) mindMap.restore(positions.map);
+          if (jump) {
+            syncDocument({ selectMap: true });
+            mindMap.focus(true);
+          } else if (newMap && !positions.map) mindMap.focus();
+          else mindMap.wake();
+        }
       }
+      delete jumps[next];
+      tracking = true;
+      if (previous !== mode) actions.progress();
     } catch (error) {
       if (request !== modeRequest || disposed) return;
       closeRich();
@@ -409,6 +469,9 @@ export function writingView(record, actions) {
       displayMode('split');
       editor.requestMeasure();
       livePreview.update(editor.state.doc, 0);
+      restoreSplit();
+      tracking = true;
+      actions.progress();
       notify(error.message, true);
     } finally {
       button.disabled = false;
@@ -514,30 +577,27 @@ export function writingView(record, actions) {
     return draft;
   }
 
-  const exportMarkdown = action('导出 Markdown', async () => {
+  async function exportTo(destination) {
     if (exporting) return;
     try {
       const draft = validatedDraft();
-      const name = draft.name.replace(DOCUMENT_EXTENSIONS, '').slice(0, 240) + '-导出.md';
+      const name = record.number ? versionFilename(draft.name, record.number) : draft.name.replace(DOCUMENT_EXTENSIONS, '') + '.md';
       const output = { ...draft, name };
       const desktop = window.textCompareDesktop;
-      const { id } = record;
       exporting = true;
       exportMarkdown.disabled = true;
-      if (desktop?.saveMarkdown) {
+      if (destination === 'series') {
+        const { filename, revealed } = await api(`/api/series/${record.id}/export-document`, { ...output, reveal: true });
+        notify(revealed === false ? `已导出「${filename}」到系列的 Export 文件夹。Finder 暂时无法定位。`
+          : `已导出「${filename}」到系列的 Export 文件夹。`, revealed === false);
+      } else if (desktop?.saveMarkdown) {
         const saved = await desktop.saveMarkdown(output);
         if (!saved) return;
         const reveal = action('在 Finder 中显示', () => desktop.revealExport(), { kind: 'small' });
-        try {
-          if (id) await api(`/api/series/${id}/export-document`, output);
-          notify(`已导出「${saved.filename}」${id ? '，系列的 Export 文件夹也有一份。' : '。'}`, false, reveal);
-        } catch {
-          notify(`已导出「${saved.filename}」。暂时无法在系列的 Export 文件夹保存副本。`, true, reveal);
-        }
+        notify(`已导出「${saved.filename}」。`, false, reveal);
       } else {
-        const filename = id ? (await api(`/api/series/${id}/export-document`, output)).filename : name;
-        downloadText(filename, draft.text);
-        notify(`已下载「${filename}」${id ? '，系列的 Export 文件夹也有一份。' : '。'}`);
+        downloadText(name, draft.text);
+        notify(`已下载「${name}」。`);
       }
     } catch (error) {
       notify(error.message, true);
@@ -545,6 +605,25 @@ export function writingView(record, actions) {
       exporting = false;
       exportMarkdown.disabled = false;
     }
+  }
+
+  const exportDialog = h('dialog', { class: 'dialog', 'aria-labelledby': 'export-title' },
+    h('div', { class: 'dialog-form' },
+      h('h2', { id: 'export-title' }, '导出 Markdown'),
+      h('div', { class: 'dialog-footer' },
+        action('取消', () => exportDialog.close()),
+        action(window.textCompareDesktop?.saveMarkdown ? '选择保存位置…' : '下载到本机', () => chooseExport('file')),
+        action('导出到系列 Export', () => chooseExport('series'), { kind: 'primary' }),
+      ),
+    ),
+  );
+  function chooseExport(destination) {
+    exportDialog.close();
+    void exportTo(destination);
+  }
+  const exportMarkdown = action('导出 Markdown', () => {
+    if (record.id) exportDialog.showModal();
+    else void exportTo('file');
   }, { symbol: 'download' });
 
   const sendToLumen = action(record.lumenDraftId ? '送回原白板' : '送到 Lumen', async () => {
@@ -592,14 +671,14 @@ export function writingView(record, actions) {
   }, { kind: 'primary' });
 
   function saved(result, draft) {
+    if (readDraft().name === draft.name) fileName.value = result.filename;
     record.id = result.id;
     record.number = result.number;
     record.latest = result.number;
     record.title = result.title || record.title;
     record.savedText = draft.text;
-    record.savedName = draft.name;
+    record.savedName = result.filename;
     updateControls();
-    saveFolds(outline.currentFolds());
     notify(result.storageWarning ?? `已保存为 v${result.number}。`, Boolean(result.storageWarning));
   }
 
@@ -677,30 +756,50 @@ export function writingView(record, actions) {
     ),
     status, h('div', { class: 'writing-body' }, outline.pane, splitPanel, richPane, mapPane,
       h('div', { class: 'writing-drop-prompt', 'aria-hidden': 'true' }, h('span', {}, '松开以打开文档'))),
-    recovery.dialog, headingDialog,
+    recovery.dialog, headingDialog, exportDialog,
   );
   bindDropTarget(element, {
     capture: true,
     receive: (event) => dropFile(event, openFile, (error) => notify(error, true)),
   });
+  element.addEventListener('scroll', actions.progress, { capture: true, passive: true });
 
   fileName.addEventListener('input', () => { actions.changed(); scheduleSync(); });
   updateControls();
   displayMode('split');
+  syncDocument();
   try {
-    const remembered = JSON.parse(localStorage.getItem(foldPreference()));
+    const savedFolds = record.progress?.folds;
+    const lines = new Set(savedFolds);
+    const remembered = savedFolds ? structure.headings.filter((heading) => lines.has(heading.line)).map(({ key }) => key)
+      : JSON.parse(localStorage.getItem(foldPreference()));
     if (Array.isArray(remembered)) outline.setFolds(new Set(remembered));
   } catch { /* The document can still be edited and folded. */ }
-  syncDocument();
-  livePreview.update(editor.state.doc, 0);
 
   return {
     element,
     saved, snapshot, draftStatus, restore, notify,
+    activate() {
+      if (started) return;
+      started = true;
+      if (savedMode !== 'split') {
+        void changeMode(savedMode);
+        return;
+      }
+      livePreview.update(editor.state.doc, 0);
+      restoreSplit();
+      tracking = true;
+    },
+    progress() {
+      capturePosition();
+      return { mode: tracking ? mode : savedMode, positions: { ...positions }, jumps: { ...jumps },
+        folds: outline.currentFolds().map(({ line }) => line) };
+    },
     destroy() {
       disposed = true;
       document.removeEventListener('pointerdown', dismissMore);
       clearTimeout(syncTimer);
+      cancelAnimationFrame(sourceRestore);
       rich?.destroy();
       mindMap?.destroy();
       livePreview.destroy();

@@ -101,6 +101,27 @@ test('reports survive service restart and a concurrent append cannot change the 
   assert.deepEqual(sources, { older: second, newer: third });
 });
 
+test('editor filenames follow assigned version numbers on disk and when exporting', async (t) => {
+  const data = await mkdtemp(join(tmpdir(), 'textcompare-version-filenames-'));
+  t.after(() => rm(data, { recursive: true, force: true }));
+  const store = createHistoryStore(data);
+  const first = { name: '论文V19.txt', text: '# 论文\n\n初稿。\n' };
+  const { id, directory, filename } = await store.create({ first, normalizeFilename: true });
+  assert.equal(filename, '论文-V1.md');
+  const second = { name: filename, text: first.text + '修订。\n' };
+  const saved = await store.append(id, { document: second, baseVersion: 1, normalizeFilename: true });
+  assert.equal(saved.filename, '论文-V2.md');
+  assert.equal((await store.getVersion(id, 2)).version.fileName, saved.filename);
+  assert.equal(await readFile(join(directory, 'Versions', 'v000002-论文-V2.md'), 'utf8'), second.text);
+  const output = await store.exportDocument(id, { ...second, name: saved.filename });
+  assert.equal(output.path, join(directory, 'Export', '论文-V2.md'));
+  assert.equal(await readFile(output.path, 'utf8'), second.text);
+  const long = await store.append(id, { document: { ...second, name: '长'.repeat(100) + '-v2.md' },
+    baseVersion: 2, normalizeFilename: true });
+  assert.match(long.filename, /-V3\.md$/);
+  assert.ok((await readdir(join(directory, 'Versions'))).includes(`v000003-${long.filename}`));
+});
+
 test('changing the storage folder copies named series and can resume when switching back', async (t) => {
   const data = await mkdtemp(join(tmpdir(), 'textcompare-storage-'));
   t.after(() => rm(data, { recursive: true, force: true }));

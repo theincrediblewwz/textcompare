@@ -4,7 +4,7 @@ import { access, mkdir, mkdtemp, realpath, rename, rm } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { compareDocuments, reportMarkdown } from '../shared/comparison.mjs';
-import { DOCUMENT_EXTENSIONS, MAX_FILE_BYTES, documentTitle, reportFilename } from '../shared/documents.mjs';
+import { DOCUMENT_EXTENSIONS, MAX_FILE_BYTES, documentTitle, reportFilename, versionFilename } from '../shared/documents.mjs';
 import {
   RequestError, SERIES_ID, commitSnapshot, compactVersionSources, copyLibrary, createSeriesFolder, findSeries,
   importLegacyLibrary, readChanges, readJSON, readReport, readSource, readVersions, sourceForFinder, writeJSON, writeUniqueFile,
@@ -247,6 +247,10 @@ export function createHistoryStore(dataDirectory) {
     const second = input.second == null ? null : validDocument(input.second);
     const title = optionalLabel(input.title) || documentTitle(first);
     const label = optionalLabel(input.label);
+    if (input.normalizeFilename === true) {
+      first.name = versionFilename(first.name, 1);
+      if (second) second.name = versionFilename(second.name, 2);
+    }
     return serialize(async () => {
       const { directory: root } = await storage();
       const id = randomUUID();
@@ -259,7 +263,7 @@ export function createHistoryStore(dataDirectory) {
           await commitSnapshot(stage, revision(first, second, 2, 1, title, label, createdAt), { number: 1, text: first.text });
         }
       });
-      return { id, title, number: second ? 2 : 1, directory: folder };
+      return { id, title, number: second ? 2 : 1, filename: (second ?? first).name, directory: folder };
     });
   }
 
@@ -276,6 +280,7 @@ export function createHistoryStore(dataDirectory) {
       const tail = versions.at(-1);
       const number = tail.number + 1;
       if (number > 999999) throw new RequestError(409, '此系列已达到版本数量上限。');
+      if (input.normalizeFilename === true) document.name = versionFilename(document.name, number);
       const older = await readDocument(series.directory, latest, versions);
       const previous = {
         number: tail.number,
@@ -290,7 +295,7 @@ export function createHistoryStore(dataDirectory) {
         }
         throw error;
       }
-      const result = { id, number, directory: series.directory };
+      const result = { id, number, filename: document.name, directory: series.directory };
       try {
         await compactVersionSources(series.directory, await readVersions(series.directory));
       } catch (error) {
@@ -348,7 +353,7 @@ export function createHistoryStore(dataDirectory) {
     return serialize(async () => {
       const series = await getSeries(id);
       const output = await writeUniqueFile(join(series.directory, 'Export'), filename, document.text);
-      return { filename: output.name };
+      return { filename: output.name, path: output.path };
     });
   }
 
