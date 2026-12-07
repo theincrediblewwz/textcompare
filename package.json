@@ -1,7 +1,7 @@
 {
   "name": "textcompare",
   "productName": "文本对比",
-  "version": "0.5.6",
+  "version": "0.5.7",
   "private": true,
   "type": "module",
   "main": "desktop/main.mjs",

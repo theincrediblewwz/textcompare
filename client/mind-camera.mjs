@@ -53,6 +53,7 @@ export function createMindCamera(board, { paint, onNodeDrag, isReading }) {
   }
 
   function local(event) {
+    if (!Number.isFinite(event.clientX) || !Number.isFinite(event.clientY)) return center();
     const box = board.getBoundingClientRect();
     return { x: event.clientX - box.left, y: event.clientY - box.top };
   }
@@ -64,9 +65,14 @@ export function createMindCamera(board, { paint, onNodeDrag, isReading }) {
   }
 
   function scroll(event) {
-    const reading = event.target.closest('.mind-node-body');
     event.preventDefault();
-    if (drag || gesture) return;
+    const overBody = event.target.closest('.mind-node-body');
+    // A trackpad pinch arrives as Ctrl+wheel in Chromium. Ordinary vertical
+    // scrolling also zooms the reading canvas, leaving pointer drags for panning.
+    const pan = !event.ctrlKey && (event.shiftKey || Math.abs(event.deltaX) > Math.abs(event.deltaY)
+      || (!isReading() && overBody));
+    if (gesture || (drag && pan)) return;
+    finishDrag(true);
     stop();
     clearTimeout(wheelIdle);
     wheelIdle = setTimeout(() => {
@@ -74,7 +80,7 @@ export function createMindCamera(board, { paint, onNodeDrag, isReading }) {
       invalidate();
     }, 100);
     const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? board.clientHeight : 1;
-    if (!event.ctrlKey && (isReading() || reading || event.shiftKey || Math.abs(event.deltaX) > Math.abs(event.deltaY))) {
+    if (pan) {
       const sideways = event.deltaX || (event.shiftKey ? event.deltaY : 0);
       set({ ...view, x: view.x - sideways * unit, y: view.y - (event.shiftKey ? 0 : event.deltaY * unit) });
     } else {
@@ -94,9 +100,7 @@ export function createMindCamera(board, { paint, onNodeDrag, isReading }) {
       if (pointers.size === 2) {
         stop();
         for (const id of pointers.keys()) board.setPointerCapture(id);
-        const previous = drag;
-        if (previous?.moved && previous.key !== undefined) onNodeDrag(previous.key, { x: 0, y: 0 }, 'cancel');
-        drag = undefined;
+        finishDrag(true);
         gesture = { ...pinchPoints(), view };
         return;
       }
@@ -137,6 +141,17 @@ export function createMindCamera(board, { paint, onNodeDrag, isReading }) {
     }
   }
 
+  function finishDrag(cancelled) {
+    if (!drag) return;
+    const previous = drag;
+    drag = undefined;
+    board.classList.remove('is-dragging');
+    suppressClick ||= cancelled || previous.moved;
+    if (!previous.moved) return;
+    if (previous.key !== undefined) onNodeDrag(previous.key, { x: 0, y: 0 }, cancelled ? 'cancel' : 'end');
+    invalidate();
+  }
+
   function endPointer(event, cancelled = false) {
     pointers.delete(event.pointerId);
     if (gesture?.distance && pointers.size < 2) {
@@ -144,14 +159,7 @@ export function createMindCamera(board, { paint, onNodeDrag, isReading }) {
       suppressClick = true;
       invalidate();
     }
-    if (drag?.id !== event.pointerId) return;
-    const previous = drag;
-    drag = undefined;
-    board.classList.remove('is-dragging');
-    if (!previous.moved) return;
-    suppressClick = true;
-    if (previous.key !== undefined) onNodeDrag(previous.key, { x: 0, y: 0 }, cancelled ? 'cancel' : 'end');
-    invalidate();
+    if (drag?.id === event.pointerId) finishDrag(cancelled);
   }
 
   board.addEventListener('wheel', scroll, { passive: false, signal });
@@ -168,18 +176,20 @@ export function createMindCamera(board, { paint, onNodeDrag, isReading }) {
   }, { capture: true, signal });
   board.addEventListener('gesturestart', (event) => {
     event.preventDefault();
-    if (drag) return;
+    if (gesture?.distance) return;
+    finishDrag(true);
     stop();
     gesture = { center: local(event), view };
   }, { passive: false, signal });
   board.addEventListener('gesturechange', (event) => {
     event.preventDefault();
-    if (gesture && Number.isFinite(event.scale) && event.scale > 0) {
+    if (gesture && !gesture.distance && Number.isFinite(event.scale) && event.scale > 0) {
       set(zoomAtPoint(gesture.view, gesture.center, gesture.view.zoom * event.scale));
     }
   }, { passive: false, signal });
   board.addEventListener('gestureend', (event) => {
     event.preventDefault();
+    if (gesture?.distance) return;
     gesture = undefined;
     invalidate();
   }, { passive: false, signal });
@@ -190,7 +200,7 @@ export function createMindCamera(board, { paint, onNodeDrag, isReading }) {
   }, { signal });
   window.addEventListener('keyup', (event) => { if (event.code === 'Space') spaceDown = false; }, { signal });
   window.addEventListener('blur', () => {
-    if (drag) endPointer({ pointerId: drag.id }, true);
+    finishDrag(true);
     gesture = undefined;
     pointers.clear();
     spaceDown = false;
