@@ -107,7 +107,7 @@ export function mayContainMath(text) {
   return /[$\\_^|≤≥≠]|'\(/.test(text);
 }
 
-function* mathRanges(text, leftEscape, rightEscape) {
+export function* mathRanges(text, leftEscape = '', rightEscape = '') {
   if (!mayContainMath(text)) return;
   candidates.lastIndex = 0;
   for (let match; (match = candidates.exec(text));) {

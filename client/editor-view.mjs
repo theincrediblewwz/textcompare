@@ -39,6 +39,8 @@ export function writingView(record, actions) {
     spellcheck: 'false', autocomplete: 'off',
   });
   let rich;
+  let parkedRich;
+  let followFrame;
   let mindMap;
   let mode = 'split';
   const savedMode = ['rich', 'map'].includes(record.progress?.mode) ? record.progress.mode : 'split';
@@ -131,6 +133,24 @@ export function writingView(record, actions) {
     ],
   });
   let sourceSnapshot = { doc: editor.state.doc, text: record.text };
+
+  // Follow CodeMirror's first visible source line, including partially scrolled long lines.
+  // The preview may also be scrolled independently. Only source scrolls drive synchronization.
+  function followSource() {
+    if (disposed || !tracking || mode !== 'split' || sourceRestore !== undefined || followFrame !== undefined) return;
+    followFrame = requestAnimationFrame(() => {
+      followFrame = undefined;
+      const scroller = editor.scrollDOM;
+      if (disposed || mode !== 'split' || !scroller.clientHeight || sourceRestore !== undefined) return;
+      if (!scroller.scrollTop) return livePreview.place(0, 0);
+      const top = scroller.getBoundingClientRect().top - editor.documentTop;
+      const block = editor.lineBlockAtHeight(top);
+      const line = editor.state.doc.lineAt(block.from).number;
+      const fraction = Math.max(0, (top - block.top) / Math.max(1, block.height));
+      livePreview.follow(line, fraction, scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 1);
+    });
+  }
+  editor.scrollDOM.addEventListener('scroll', followSource, { passive: true });
 
   function sourceText() {
     const { doc } = editor.state;
@@ -358,13 +378,17 @@ export function writingView(record, actions) {
     notify('已恢复分支。');
   }
 
-  function closeRich() {
-    if (rich) {
-      const text = rich.read();
-      rich.destroy();
-      rich = undefined;
-      replaceSource(text);
+  function closeRich(park = false) {
+    if (!park) {
+      parkedRich?.editor.destroy();
+      parkedRich = undefined;
     }
+    if (!rich) return;
+    const text = rich.read();
+    if (park) parkedRich = { editor: rich, text };
+    else rich.destroy();
+    rich = undefined;
+    replaceSource(text);
   }
 
   function displayMode(next) {
@@ -394,7 +418,7 @@ export function writingView(record, actions) {
       sourceRestore = undefined;
       if (jump) activeLine = jump;
       else if (rich) activeLine = rich.location();
-      closeRich();
+      closeRich(true);
       clearTimeout(syncTimer);
       notify('');
       displayMode(next);
@@ -410,7 +434,11 @@ export function writingView(record, actions) {
       } else {
         livePreview.pause();
         if (next === 'rich') {
-          rich = module.createRichEditor(richPane, sourceText(), {
+          const source = sourceText();
+          if (parkedRich?.text !== source) parkedRich?.editor.destroy();
+          else rich = parkedRich.editor;
+          parkedRich = undefined;
+          rich ??= module.createRichEditor(richPane, source, {
             onInput: () => { actions.changed(); scheduleSync(); },
             onHeadingLevel: chooseHeadingLevel,
             onToggleHeading: (key) => {
@@ -783,7 +811,12 @@ export function writingView(record, actions) {
     element,
     saved, snapshot, draftStatus, restore, notify,
     activate() {
-      if (started) return;
+      if (started) {
+        if (mode === 'rich' && positions.rich) rich.place(positions.rich.line, false, positions.rich.offset);
+        if (mode === 'map') mindMap.wake();
+        if (mode === 'split') { editor.requestMeasure(); restoreSplit(); }
+        return;
+      }
       started = true;
       if (savedMode !== 'split') {
         void changeMode(savedMode);
@@ -803,6 +836,9 @@ export function writingView(record, actions) {
       document.removeEventListener('pointerdown', dismissMore);
       clearTimeout(syncTimer);
       cancelAnimationFrame(sourceRestore);
+      editor.scrollDOM.removeEventListener('scroll', followSource);
+      cancelAnimationFrame(followFrame);
+      parkedRich?.editor.destroy();
       rich?.destroy();
       mindMap?.destroy();
       livePreview.destroy();

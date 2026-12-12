@@ -267,3 +267,15 @@ test('the previous UUID library is adopted with identical revisions and reports'
   assert.equal((await createHistoryStore(data).list()).length, 1);
   assert.equal((await store.append(id, { document: third, baseVersion: 2 })).filename, '原稿-V3.md');
 });
+
+test('single comparison skips long matching regions but preserves both source line numbers and reports', () => {
+  const same = '相同正文\n'.repeat(400);
+  const older = { name: 'a.md', text: same + '旧版\n' + same };
+  const newer = { name: 'b.md', text: same + '新版\n' + same };
+  const { rows, report } = compareDocuments(older, newer, { changesOnly: true });
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].older.number, 401);
+  assert.equal(rows[0].newer.number, 401);
+  assert.deepEqual(report, compareDocuments(older, newer).report);
+  assert.deepEqual(compareDocuments(older, older, { changesOnly: true }).rows, []);
+});

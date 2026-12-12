@@ -8,7 +8,7 @@ import { createReadingProgress, scrollOffset } from './reading-progress.mjs';
 import { counts, exportReport, exportSeriesReport, reportView } from './report-view.mjs';
 import { settingsView } from './settings-view.mjs';
 import { action, api, bindDropTarget, dropFile, emptyState, fileInput, h, hasFiles, icon, readDocument, showStatus } from './ui.mjs';
-import { openVersionPicker } from './version-picker.mjs';
+import { openVersionPicker, showSlotHistory } from './version-picker.mjs';
 
 if (new URLSearchParams(location.search).get('window') === 'mac') {
   document.documentElement.classList.add('mac-window');
@@ -35,6 +35,7 @@ let savedRevision;
 let reportMessage;
 let historyState = { loading: true };
 let writing;
+let parkedEditor;
 let lastWritingHash;
 let writingLocationSave = Promise.resolve();
 let writingRequest = 0;
@@ -174,6 +175,11 @@ function promoteNewer() {
 
 function bindPromotion(card) {
   let gesture;
+  let suppressClick = false;
+  card.addEventListener('click', event => {
+    if (suppressClick && event.detail && !event.target.closest('button, input')) event.stopImmediatePropagation();
+    suppressClick = false;
+  }, true);
 
   function overOlder(event) {
     const underPointer = document.elementFromPoint(event.clientX, event.clientY);
@@ -188,17 +194,20 @@ function bindPromotion(card) {
 
   card.addEventListener('pointerdown', (event) => {
     if (event.button !== 0 || event.target.closest('button, input')) return;
+    suppressClick = false;
     gesture = { id: event.pointerId, x: event.clientX, y: event.clientY };
     card.setPointerCapture(event.pointerId);
   });
   card.addEventListener('pointermove', (event) => {
     if (gesture?.id !== event.pointerId || Math.hypot(event.clientX - gesture.x, event.clientY - gesture.y) < 5) return;
+    gesture.dragged = true;
     card.classList.add('is-moving');
     workspace.querySelector('#drop-older')?.classList.toggle('is-drop-target', Boolean(overOlder(event)));
   });
   card.addEventListener('pointerup', (event) => {
     if (gesture?.id !== event.pointerId) return;
-    const destination = overOlder(event);
+    suppressClick = Boolean(gesture.dragged);
+    const destination = gesture.dragged && overOlder(event);
     clear();
     if (destination) promoteNewer();
   });
@@ -232,6 +241,21 @@ function fileSlot(slot, label) {
   );
   bindDropTarget(card, {
     receive: (event) => dropFile(event, (next) => loadFile(slot, next), announceError),
+  });
+  const history = () => {
+    if (!file?.history) return chooseCompareVersion(slot);
+    showSlotHistory(card, label, file.history,
+      (series, number, signal) => useVersionForCompare(slot, series, number, signal));
+  };
+  card.tabIndex = 0;
+  card.setAttribute('aria-haspopup', 'dialog');
+  card.addEventListener('click', event => {
+    if (!event.target.closest('button, input, a') && !window.getSelection()?.toString()) history();
+  });
+  card.addEventListener('keydown', event => {
+    if (event.target !== card || !['Enter', ' '].includes(event.key)) return;
+    event.preventDefault();
+    history();
   });
   if (movable) bindPromotion(card);
   return card;
@@ -270,7 +294,8 @@ function diffSurface() {
   const report = comparison.report;
   return h('div', { class: 'diff-surface' },
     h('div', { class: 'diff-scroll', tabindex: '0', 'aria-label': '逐行差异' },
-      h('div', { class: 'diff-grid' }, rows),
+      rows.length ? h('div', { class: 'diff-grid' }, rows)
+        : h('p', { class: 'diff-note', role: 'status' }, report.finalNewline === null ? '两份文档内容相同。' : '只有末尾换行不同。'),
       more ? h('div', { class: 'diff-more' }, more) : null,
     ),
     report.finalNewline === null ? null : h('p', { class: 'diff-note' },
@@ -431,11 +456,14 @@ function protectWriting({ key, backup, controller }) {
   void savePending(key, entry);
 }
 
-function leaveWriting() {
+function leaveWriting(park = false) {
   if (!writing) return;
   checkpointWriting();
   protectWriting(writing);
-  writing.controller.destroy();
+  if (park) {
+    parkedEditor?.controller.destroy();
+    parkedEditor = writing;
+  } else writing.controller.destroy();
   writing = undefined;
 }
 
@@ -498,7 +526,8 @@ async function loadWriting(current, resumeLast = true) {
   const ticket = ++writingRequest;
   leaveWriting();
   writingError = '';
-  render();
+  // Keep the last editor offscreen until the draft and version have been revalidated.
+  if (parkedEditor?.hash !== location.hash) render();
   let rememberedHash;
   try {
     const definition = import('./editor-view.mjs');
@@ -545,6 +574,20 @@ async function loadWriting(current, resumeLast = true) {
     const { writingView } = await definition;
     if (ticket !== writingRequest || route().page !== 'editor') return;
     const hash = redirectedHash ?? rememberedHash ?? (generic ? standaloneDraft(key) : location.hash);
+    const cached = parkedEditor;
+    parkedEditor = undefined;
+    if (cached?.hash === hash && cached.key === key && !queued && !persisted.error
+        && cached.record.compareSlot === record.compareSlot && cached.record.latest === record.latest
+        && cached.record.title === record.title && cached.record.savedText === record.savedText) {
+      const draft = cached.controller.snapshot();
+      if (draft.name === record.name && draft.text === record.text) {
+        writing = cached;
+        bindDraft(cached, persisted.revision, initial);
+        render();
+        return;
+      }
+    }
+    cached?.controller.destroy();
     const entry = { key, hash, record, comparisonSlot };
     entry.controller = writingView(record, {
       open: startDraft,
@@ -729,7 +772,7 @@ function navigate() {
     return;
   }
   writingRequest++;
-  leaveWriting();
+  leaveWriting(true);
   if (current.page === 'history') {
     loadHistory();
   } else {

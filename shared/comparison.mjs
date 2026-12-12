@@ -25,7 +25,7 @@ function trimmedChanges(older, newer) {
   ].filter((part) => part.value.length);
 }
 
-export function compareDocuments(older, newer, { includeRows = true } = {}) {
+export function compareDocuments(older, newer, { includeRows = true, changesOnly = false } = {}) {
   const left = splitLines(older.text);
   const right = splitLines(newer.text);
   const preciseChanges = diffArrays(left.lines, right.lines, { timeout: 450, maxEditLength: 5000 });
@@ -91,7 +91,7 @@ export function compareDocuments(older, newer, { includeRows = true } = {}) {
         heading = match[1];
         section = undefined;
       }
-      if (includeRows) {
+      if (includeRows && !changesOnly) {
         rows.push({ older: { text, number: previousLine }, newer: { text, number: nextLine } });
       }
     }

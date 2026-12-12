@@ -143,6 +143,11 @@ export function createWritingPreview(pane, onError) {
 
   function restorePosition() {
     if (!jump || !active || !pane.clientHeight) return;
+    if (jump.bottom && layoutRevision === revision) {
+      pane.scrollTop = pane.scrollHeight;
+      if (entries.at(-1)?.renderedId === entries.at(-1)?.id) jump = undefined;
+      return;
+    }
     if (jump.line === 0) {
       pane.scrollTop = 0;
       jump = undefined;
@@ -159,8 +164,17 @@ export function createWritingPreview(pane, onError) {
         target = node;
       }
     }
-    const distance = target.getBoundingClientRect().top - pane.getBoundingClientRect().top - jump.offset;
-    pane.scrollTop += distance;
+    const rect = target.getBoundingClientRect();
+    let offset = jump.offset;
+    if (jump.fraction !== undefined) {
+      const start = entry.firstLine + Number(target.dataset.previewLine ?? 0);
+      const next = target.nextElementSibling;
+      const end = next?.hasAttribute('data-preview-line') ? entry.firstLine + Number(next.dataset.previewLine) : entry.lastLine;
+      const height = next ? next.getBoundingClientRect().top - rect.top : rect.height;
+      const portion = Math.min(1, Math.max(0, (line - start + jump.fraction) / Math.max(1, end - start)));
+      offset = -height * portion;
+    }
+    pane.scrollTop += rect.top - pane.getBoundingClientRect().top - offset;
     if (ready) jump = undefined;
   }
 
@@ -288,6 +302,10 @@ export function createWritingPreview(pane, onError) {
 
   return {
     position,
+    follow(line, fraction, bottom) {
+      jump = { line, fraction, bottom, offset: 0 };
+      restorePosition();
+    },
     place(line, offset = 16) {
       jump = { line, offset };
       restorePosition();

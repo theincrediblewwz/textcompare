@@ -2,7 +2,7 @@ import { tex } from '@mdit/plugin-tex';
 import MarkdownIt from 'markdown-it';
 import { MarkdownParser, MarkdownSerializer, defaultMarkdownParser, defaultMarkdownSerializer, schema as basic } from 'prosemirror-markdown';
 import { Schema } from 'prosemirror-model';
-import { bareMath } from './bare-math.mjs';
+import { bareMath, mathRanges } from './bare-math.mjs';
 import { MAX_FILE_BYTES } from './documents.mjs';
 import { lineOffsets, markdownStructure } from './markdown-structure.mjs';
 import { deepHeadings, headingAttributes, headingLevel } from './markdown-headings.mjs';
@@ -94,6 +94,28 @@ export const richParser = new MarkdownParser(richSchema, tokenizer, {
   literal_script: { mark: 'literal_script' },
   s: { mark: 'strike' },
 });
+
+// Text entered directly in ProseMirror has not passed through the Markdown parser.
+// Normalize only newly edited text. Preserve code, links, escaped scripts and unchanged source.
+export function typedFormulaTransaction(state, original) {
+  const originalNodes = new WeakSet();
+  original.descendants(node => { originalNodes.add(node); });
+  const changes = [];
+  state.doc.descendants((node, position, parent) => {
+    if (originalNodes.has(node) || node.type.spec.code) return false;
+    if (!node.isText || parent.type.spec.code || node.marks.some(mark =>
+      ['code', 'literal_script', 'link'].includes(mark.type.name))) return;
+    for (const { from, end } of mathRanges(node.text)) {
+      const latex = node.text.slice(from, end);
+      changes.push({ from: position + from, to: position + end,
+        formula: richSchema.nodes.math_inline.create({ latex, delimiter: '' }, null, node.marks) });
+    }
+  });
+  if (!changes.length) return;
+  const tr = state.tr;
+  for (const { from, to, formula } of changes.reverse()) tr.replaceWith(from, to, formula);
+  return tr;
+}
 
 export const richSerializer = new MarkdownSerializer({
   ...defaultMarkdownSerializer.nodes,

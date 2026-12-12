@@ -105,3 +105,70 @@ export function openVersionPicker(label, preferred, choose) {
     void loadVersions(preferred?.id === seriesSelect.value ? preferred.number : undefined);
   }).catch((error) => { if (active()) showNotice(error.message, true); });
 }
+
+
+// Keep the full series picker on the explicit action. The card itself only browses its own series.
+export async function showSlotHistory(card, label, current, choose) {
+  const lifetime = new AbortController();
+  const { signal } = lifetime;
+  const heading = h('strong', {}, current.title);
+  const notice = h('p', { class: 'muted', role: 'status' }, '正在读取版本…');
+  const list = h('div', { class: 'slot-history-list' });
+  const popup = h('section', { popover: 'auto', role: 'dialog', class: 'slot-history',
+    'aria-label': label + '所在的版本历史' }, heading, notice, list);
+  const close = () => {
+    lifetime.abort();
+    popup.remove();
+  };
+  function place() {
+    if (!card.isConnected) return close();
+    const box = card.getBoundingClientRect();
+    const left = box.left + box.width / 2 < innerWidth / 2 ? box.left : box.right - popup.offsetWidth;
+    popup.style.left = Math.max(8, Math.min(innerWidth - popup.offsetWidth - 8, left)) + 'px';
+    const top = box.bottom + 6;
+    popup.style.top = Math.max(8, top + popup.offsetHeight > innerHeight && box.top > popup.offsetHeight
+      ? box.top - popup.offsetHeight - 6 : Math.min(top, innerHeight - popup.offsetHeight - 8)) + 'px';
+  }
+  card.after(popup);
+  popup.addEventListener('beforetoggle', event => {
+    if (event.newState === 'closed') queueMicrotask(close);
+  });
+  popup.showPopover({ source: card });
+  place();
+  window.addEventListener('resize', place, { signal });
+  window.addEventListener('scroll', place, { signal });
+  const onNavigation = () => close();
+  window.addEventListener('hashchange', onNavigation, { signal });
+  try {
+    const series = await api('/api/series/' + current.id, undefined, { signal });
+    if (!popup.isConnected) return close();
+    heading.textContent = series.title;
+    notice.hidden = true;
+    let busy = false;
+    for (const version of series.versions.slice().reverse()) {
+      const selected = version.number === current.number;
+      const button = h('button', { type: 'button', 'aria-current': selected ? 'true' : null,
+        onclick: async () => {
+          if (busy) return;
+          busy = true;
+          try {
+            await choose(series, version.number, signal);
+            close();
+          } catch (error) {
+            notice.hidden = false;
+            notice.textContent = error.message;
+            busy = false;
+          }
+        } }, h('strong', {}, 'v' + version.number), h('span', {}, version.title), selected ? '✓' : '');
+      list.append(button);
+    }
+    place();
+    const active = list.querySelector('[aria-current]') ?? list.firstElementChild;
+    if (active) {
+      list.scrollTop = active.offsetTop - list.clientHeight / 2;
+      active.focus({ preventScroll: true });
+    }
+  } catch (error) {
+    if (!signal.aborted) notice.textContent = error.message;
+  }
+}

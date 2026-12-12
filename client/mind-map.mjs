@@ -41,6 +41,7 @@ export function createMindMap({ onSelect, onEdit, onDelete, onUndo, onProgress, 
   let filename;
   let details = false;
   let reading = false;
+  let vertical = false;
   let undoAvailable = false;
   let readableZoom = false;
   let previewPending = false;
@@ -76,6 +77,19 @@ export function createMindMap({ onSelect, onEdit, onDelete, onUndo, onProgress, 
   const autoLayout = action('自动排布', () => { offsets.clear(); arrange(); fit(); }, { kind: 'small' });
   const titleMode = action('标题', () => showDetails(false), { kind: 'small' });
   const detailMode = action('详情', () => showDetails(true), { kind: 'small' });
+  const direction = action('↓ 纵向展开', () => {
+    setDirection(!vertical);
+    restoredAnchor = undefined;
+    titleReturn = undefined;
+    arrange(true);
+    onProgress();
+  }, { kind: 'small', title: '切换展开方向' });
+  function setDirection(down) {
+    vertical = down;
+    direction.textContent = vertical ? '→ 横向展开' : '↓ 纵向展开';
+    lines.style.transform = vertical ? 'matrix(0, 1, 1, 0, 0, 0)' : '';
+    lines.style.transformOrigin = '0 0';
+  }
   const readMode = action('阅读模式', () => setReading(!reading), { kind: 'small', title: '拖动文字时平移画布' });
   const percent = h('output', { 'aria-label': '缩放比例' }, '100%');
   const controls = h('div', { class: 'mind-zoom' },
@@ -88,7 +102,7 @@ export function createMindMap({ onSelect, onEdit, onDelete, onUndo, onProgress, 
       action('适应画布', () => fit(), { kind: 'small' }),
       action('定位节点', () => locate(true), { kind: 'small' }),
       autoLayout, edit, remove, undo,
-      h('div', { class: 'mind-modes', role: 'group', 'aria-label': '导图显示方式' }, titleMode, detailMode, readMode),
+      h('div', { class: 'mind-modes', role: 'group', 'aria-label': '导图显示方式' }, titleMode, detailMode, direction, readMode),
     ),
     h('div', { class: 'mind-workspace' }, board, controls),
   );
@@ -172,7 +186,7 @@ export function createMindMap({ onSelect, onEdit, onDelete, onUndo, onProgress, 
     const previous = displayedBoxes(now);
     const keepCards = animate && previous.size > 0;
     const anchorKey = keepCards && !origin ? restoredAnchor ?? anchor(previous) : base;
-    const { positions } = layoutTree(branch(), { hGap: details ? 68 : 77, vGap: details ? 17 : 14 });
+    const { positions } = layoutTree(branch(), { vertical, hGap: details ? 68 : 77, vGap: details ? 17 : 14 });
     const next = new Map([...positions].map(([node, point]) => [node.key, { ...node, ...point }]));
     const before = origin ?? previous.get(anchorKey);
     const after = next.get(anchorKey);
@@ -201,18 +215,19 @@ export function createMindMap({ onSelect, onEdit, onDelete, onUndo, onProgress, 
   function edge(node, box, positions) {
     const cached = !movement && edgeGeometry.get(node.key);
     if (cached) return cached;
-    const parent = { x: box.x + box.w, y: box.y + Math.min(box.h, titleHeight) / 2 };
+    const parent = vertical ? { x: box.y + box.h, y: box.x + box.w / 2 } : { x: box.x + box.w, y: box.y + Math.min(box.h, titleHeight) / 2 };
     let x = parent.x, y = parent.y, right = x, bottom = y;
     const children = node.children.map((child) => {
       const box = coordinate(child.key, positions);
-      const point = { x: box.x, y: box.y + Math.min(box.h, titleHeight) / 2 };
+      const point = vertical ? { x: box.y, y: box.x + box.w / 2 } : { x: box.x, y: box.y + Math.min(box.h, titleHeight) / 2 };
       x = Math.min(x, point.x);
       y = Math.min(y, point.y);
       right = Math.max(right, point.x);
       bottom = Math.max(bottom, point.y);
       return point;
     });
-    const geometry = { bounds: { x, y, w: right - x, h: bottom - y }, d: branchPath(parent, children) };
+    const bounds = vertical ? { x: y, y: x, w: bottom - y, h: right - x } : { x, y, w: right - x, h: bottom - y };
+    const geometry = { bounds, d: branchPath(parent, children) };
     if (!movement) edgeGeometry.set(node.key, geometry);
     return geometry;
   }
@@ -522,7 +537,7 @@ export function createMindMap({ onSelect, onEdit, onDelete, onUndo, onProgress, 
     const box = coordinate(positions.has(key) ? key : base, positions);
     const line = (key) => (headings.get(key)?.line ?? -1) + 1;
     return {
-      details, reading, selected: line(active), collapsed: [...collapsed].map(line),
+      details, reading, vertical, selected: line(active), collapsed: [...collapsed].map(line),
       offsets: [...offsets].map(([key, { x, y }]) => [line(key), scrollOffset(x), scrollOffset(y)]),
       frame: { line: line(key), zoom: view.zoom,
         x: scrollOffset(box.x * view.zoom + view.x - width / 2), y: scrollOffset(box.y * view.zoom + view.y - height / 2) },
@@ -535,6 +550,7 @@ export function createMindMap({ onSelect, onEdit, onDelete, onUndo, onProgress, 
     for (const line of position.collapsed ?? []) if (keys.has(line)) collapsed.add(keys.get(line));
     for (const [line, x, y] of position.offsets ?? []) if (keys.has(line)) offsets.set(keys.get(line), { x, y });
     titleReturn = position.titleReturn;
+    setDirection(position.vertical === true);
     displayDetails(Boolean(position.details));
     setReading(Boolean(position.reading));
     syncSelection(keys.get(position.selected));

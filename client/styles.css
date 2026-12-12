@@ -679,3 +679,16 @@ h3 { font-size: 16px; }
   .writing-map-panel { min-height: 480px; }
   .rich-tool-group { padding-inline: 3px; }
 }
+
+
+.file-slot { cursor: pointer; }
+.slot-history {
+  position: fixed; inset: auto; margin: 0; width: min(360px, calc(100vw - 16px)); padding: 12px;
+  border-radius: 12px; border: 1px solid var(--rule); color: var(--ink); background: var(--white);
+  box-shadow: 0 10px 32px #15203922;
+}
+.slot-history > strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 4px 8px 10px; }
+.slot-history-list { position: relative; max-height: min(360px, 46vh); overflow-y: auto; overscroll-behavior: contain; }
+.slot-history-list button { display: flex; gap: 12px; width: 100%; background: none; border: 0; text-align: left; padding: 9px; border-radius: 6px; color: inherit; }
+.slot-history-list span { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.slot-history-list button:is(:hover, :focus-visible, [aria-current]) { background: var(--blue-light); color: var(--blue); outline-offset: -2px; }

@@ -5,7 +5,7 @@ import { EditorState, Selection, TextSelection } from 'prosemirror-state';
 import { Decoration, DecorationSet, EditorView } from 'prosemirror-view';
 import { hasMathPreview, renderMarkdown } from '../shared/markdown-preview.mjs';
 import { numericHeading } from '../shared/markdown-headings.mjs';
-import { richParser, richSchema, writeRichMarkdown } from '../shared/rich-markdown.mjs';
+import { richParser, richSchema, typedFormulaTransaction, writeRichMarkdown } from '../shared/rich-markdown.mjs';
 import { lineOffsets, markdownStructure, richSections } from '../shared/markdown-structure.mjs';
 import { formulaEditor } from './formula-editor.mjs';
 import { atViewportTop, scrollOffset, topBlock } from './reading-progress.mjs';
@@ -69,7 +69,9 @@ export function createRichEditor(parent, source, { onInput, onPosition, onToggle
 
   function write(entry) {
     if (entry.dirty) {
-      entry.text = writeRichMarkdown(entry.source, entry.original, entry.state.doc);
+      // A save or mode switch can beat the idle timer. Serialize the same formula nodes either way.
+      const converted = typedFormulaTransaction(entry.state, entry.original);
+      entry.text = writeRichMarkdown(entry.source, entry.original, converted?.doc ?? entry.state.doc);
       entry.lines = lineOffsets(entry.text).length - 1;
       entry.blocks = undefined;
       entry.dirty = false;
@@ -143,6 +145,16 @@ export function createRichEditor(parent, source, { onInput, onPosition, onToggle
     return DecorationSet.create(entry.state.doc, display);
   }
 
+  function renderTypedFormulas(entry) {
+    clearTimeout(entry.formulaTimer);
+    entry.formulaTimer = setTimeout(() => {
+      if (!entry.view) return;
+      if (entry.view.composing) return renderTypedFormulas(entry);
+      const tr = typedFormulaTransaction(entry.state, entry.original);
+      if (tr) entry.view.dispatch(tr.setMeta('typedFormula', true).setMeta('addToHistory', false));
+    }, 480);
+  }
+
   function mount(entry) {
     if (entry.view || entry.node.hidden) return;
     entry.original ??= richParser.parse(entry.source, { references: { ...structure.references } });
@@ -166,7 +178,10 @@ export function createRichEditor(parent, source, { onInput, onPosition, onToggle
         entry.decorations = entry.decorations.map(transaction.mapping, entry.state.doc);
         if (transaction.docChanged) {
           entry.dirty = true;
-          onInput();
+          if (!transaction.getMeta('typedFormula')) {
+            renderTypedFormulas(entry);
+            onInput();
+          }
         }
         view.updateState(entry.state);
         if (transaction.docChanged || transaction.selectionSet || transaction.storedMarksSet) {
@@ -194,6 +209,7 @@ export function createRichEditor(parent, source, { onInput, onPosition, onToggle
       },
     });
     entry.view = view;
+    if (entry.state.doc !== entry.original) renderTypedFormulas(entry);
     if (!activeEntry) {
       activeEntry = entry;
       toolbar.update(view);
@@ -206,6 +222,7 @@ export function createRichEditor(parent, source, { onInput, onPosition, onToggle
     const height = entry.node.getBoundingClientRect().height;
     if (height) entry.height = height;
     entry.node.style.minHeight = `${entry.height}px`;
+    clearTimeout(entry.formulaTimer);
     entry.view.destroy();
     entry.view = undefined;
     mounted.delete(entry);
@@ -219,6 +236,8 @@ export function createRichEditor(parent, source, { onInput, onPosition, onToggle
     if (frame !== undefined) return;
     frame = requestAnimationFrame(() => {
       frame = undefined;
+      // Hidden panes generate exit observations. Retain their small visible window until resumed.
+      if (!reader.isConnected || !reader.clientHeight || !nearby.size) return;
       for (const item of mounted) {
         if (!nearby.has(item) && !item.node.contains(document.activeElement) && !formula.active()) unmount(item);
       }
@@ -360,7 +379,10 @@ export function createRichEditor(parent, source, { onInput, onPosition, onToggle
       cancelAnimationFrame(positionFrame);
       parent.removeEventListener('focusout', focusKeeper);
       formula.destroy();
-      for (const entry of mounted) entry.view.destroy();
+      for (const entry of mounted) {
+        clearTimeout(entry.formulaTimer);
+        entry.view.destroy();
+      }
       toolbar.bar.remove();
       for (const dialog of toolbar.dialogs) dialog.remove();
       reader.remove();

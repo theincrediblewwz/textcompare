@@ -5,7 +5,7 @@ import { createHeadingPreview, createPreviewLayout, hasMathPreview, renderMarkdo
 import { branchPath, layoutTree } from '../shared/lumen-tree-layout.mjs';
 import { fitToBounds, interpolateViewport, zoomAtPoint } from '../shared/lumen-camera.mjs';
 import { headingAtLine, markdownStructure, removeSection, richSections, sectionBody } from '../shared/markdown-structure.mjs';
-import { richParser, richSchema as schema, richSerializer, writeRichMarkdown } from '../shared/rich-markdown.mjs';
+import { richParser, richSchema as schema, richSerializer, typedFormulaTransaction, writeRichMarkdown } from '../shared/rich-markdown.mjs';
 
 test('preview chunks preserve complete lists, tables, fenced code and safe rendering', () => {
   const piece = '# Section\n\n- Entry\n  - Nested\n\n| A | B |\n| - | - |\n| 1 | 2 |\n\n```js\n<script>\n```\n\nSee [notes][ref].\n\n';
@@ -242,4 +242,32 @@ test('long rich sections rejoin without rewriting and Lumen right layout separat
   const { positions } = layoutTree(root);
   assert.equal(positions.get(left).x, positions.get(right).x);
   assert.ok(positions.get(left.children[1]).y + left.h < positions.get(right).y);
+});
+
+test('vertical map layout keeps natural sizes and separates variable-width sibling subtrees', () => {
+  const child = { w: 480, h: 170, children: [] };
+  const a = { w: 90, h: 240, children: [child] };
+  const b = { w: 220, h: 60, children: [] };
+  const root = { w: 360, h: 88, children: [a, b] };
+  const { positions, width, height } = layoutTree(root, { vertical: true });
+  assert.equal(positions.get(a).y, positions.get(b).y);
+  assert.ok(positions.get(a).y > root.h);
+  assert.ok(positions.get(child).y > positions.get(a).y + a.h);
+  assert.ok(positions.get(b).x > positions.get(child).x + child.w);
+  assert.equal(positions.get(b).x + b.w, width);
+  assert.equal(positions.get(child).y + child.h, height);
+});
+
+test('direct bare math becomes editable inline math without changing the Markdown source', () => {
+  const original = richParser.parse('正文');
+  const raw = ' x^2 + y^2 和 \\frac{1}{2} 。';
+  let state = EditorState.create({ schema, doc: original });
+  state = state.apply(state.tr.insertText(raw, 3));
+  const typed = state.apply(typedFormulaTransaction(state, original));
+  assert.equal(typed.doc.firstChild.childCount, 5);
+  assert.equal(typed.doc.firstChild.child(1).type.name, 'math_inline');
+  assert.equal(writeRichMarkdown('正文', original, typed.doc), '正文' + raw);
+  assert.equal(typedFormulaTransaction(typed, original), undefined);
+  const code = state.apply(state.tr.addMark(1, state.doc.content.size - 1, schema.marks.code.create()));
+  assert.equal(typedFormulaTransaction(code, original), undefined);
 });
