@@ -437,9 +437,10 @@ body:has(.mind-map.is-immersive) :is(.app-header, .writing-heading, .writing-not
 .mind-map.is-immersive :is(.mind-toolbar, .mind-zoom) { display: none; }
 .mind-map.is-immersive { position: fixed; inset: 0; z-index: 10; border: 0; border-radius: 0; }
 .mind-exit {
-  position: absolute; top: 16px; right: 16px; z-index: 5; gap: 7px;
-  padding-inline: 12px; border-radius: 18px; box-shadow: 0 2px 10px #17345a1a;
+  position: absolute; top: 14px; right: 14px; z-index: 5;
+  width: 36px; height: 36px; padding: 0; border-radius: 50%; box-shadow: 0 2px 10px #17345a1a;
 }
+.mind-exit .icon { width: 16px; height: 16px; }
 .mind-board {
   position: absolute; inset: 0; overflow: hidden; touch-action: none; overscroll-behavior: none;
   background: radial-gradient(#d8e3ef .8px, transparent .85px) 0 0 / 16px 16px #f8fafc; cursor: grab;

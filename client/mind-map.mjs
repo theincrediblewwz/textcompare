@@ -71,6 +71,7 @@ export function createMindMap({ onSelect, onEdit, onDelete, onUndo, onProgress, 
   layout.append(lines);
   const board = h('div', { class: 'mind-board', tabindex: '0', 'aria-label': '思维导图画布' }, layout);
 
+  const locateNode = action('定位节点', () => locate(true), { kind: 'small' });
   const edit = action('编辑节点', () => onEdit(headings.get(active)), { kind: 'small' });
   const remove = action('删除分支', () => onDelete(headings.get(active)), { kind: 'small' });
   const undo = action('撤销', onUndo, { kind: 'small', disabled: true });
@@ -95,9 +96,11 @@ export function createMindMap({ onSelect, onEdit, onDelete, onUndo, onProgress, 
   const enterImmersive = action('沉浸', () => setImmersive(true), {
     kind: 'small', symbol: 'arrows-fullscreen', title: '只显示思维导图',
   });
-  const exitImmersive = action('退出沉浸', () => setImmersive(false), {
-    kind: 'small', symbol: 'fullscreen-exit', title: '退出沉浸模式 (Esc)',
+  const exitImmersive = action('', () => setImmersive(false), {
+    kind: 'small', symbol: 'fullscreen-exit',
   });
+  exitImmersive.setAttribute('aria-label', '退出沉浸');
+  exitImmersive.setAttribute('aria-keyshortcuts', 'Escape');
   exitImmersive.classList.add('mind-exit');
   exitImmersive.hidden = true;
   const percent = h('output', { 'aria-label': '缩放比例' }, '100%');
@@ -109,8 +112,7 @@ export function createMindMap({ onSelect, onEdit, onDelete, onUndo, onProgress, 
   const element = h('section', { class: 'mind-map', 'aria-label': '编辑文档思维导图' },
     h('div', { class: 'mind-toolbar' },
       action('适应画布', () => fit(), { kind: 'small' }),
-      action('定位节点', () => locate(true), { kind: 'small' }),
-      autoLayout, edit, remove, undo,
+      locateNode, autoLayout, edit, remove, undo,
       h('div', { class: 'mind-modes', role: 'group', 'aria-label': '导图显示方式' },
         titleMode, detailMode, direction, readMode, enterImmersive),
     ),
@@ -454,10 +456,11 @@ export function createMindMap({ onSelect, onEdit, onDelete, onUndo, onProgress, 
   }
 
   function syncSelection(key, canUndo) {
-    active = key ?? base;
+    active = key;
     if (canUndo !== undefined) undoAvailable = canUndo;
     undo.disabled = reading || !undoAvailable;
-    edit.disabled = reading;
+    locateNode.disabled = active === null;
+    edit.disabled = reading || active === null;
     remove.disabled = reading || !headings.has(active);
     for (const [id, { card, label }] of mounted) {
       card.dataset.active = String(id === active);
@@ -521,7 +524,7 @@ export function createMindMap({ onSelect, onEdit, onDelete, onUndo, onProgress, 
       collapsed.add(key);
       let parent = headings.get(active);
       while (parent && parent.key !== key) parent = parent.parent;
-      if (key === base || parent) select(key);
+      if (active !== null && (key === base || parent)) select(key);
     }
     arrange();
   }
@@ -547,7 +550,7 @@ export function createMindMap({ onSelect, onEdit, onDelete, onUndo, onProgress, 
     }
     const size = camera.size();
     const fitted = fitToBounds({ x, y, w: right - x, h: bottom - y }, size);
-    const next = readable && fitted.zoom < 0.65 ? centerOn(coordinate(active), size, 0.83) : fitted;
+    const next = readable && fitted.zoom < 0.65 ? centerOn(coordinate(active ?? base), size, 0.83) : fitted;
     if (animate) camera.travel(next);
     else camera.set(next);
   }
@@ -580,7 +583,7 @@ export function createMindMap({ onSelect, onEdit, onDelete, onUndo, onProgress, 
     const box = coordinate(positions.has(key) ? key : base, positions);
     const line = (key) => (headings.get(key)?.line ?? -1) + 1;
     return {
-      details, reading, vertical, selected: line(active), collapsed: [...collapsed].map(line),
+      details, reading, vertical, selected: active === null ? null : line(active), collapsed: [...collapsed].map(line),
       offsets: [...offsets].map(([key, { x, y }]) => [line(key), scrollOffset(x), scrollOffset(y)]),
       frame: { line: line(key), zoom: view.zoom,
         x: scrollOffset(box.x * view.zoom + view.x - width / 2), y: scrollOffset(box.y * view.zoom + view.y - height / 2) },
@@ -596,7 +599,7 @@ export function createMindMap({ onSelect, onEdit, onDelete, onUndo, onProgress, 
     setDirection(position.vertical === true);
     displayDetails(Boolean(position.details));
     setReading(Boolean(position.reading));
-    syncSelection(keys.get(position.selected));
+    syncSelection(position.selected === null ? null : keys.get(position.selected) ?? base);
     arrange();
     const { line, zoom, x, y } = position.frame;
     const key = keys.get(line);
@@ -657,6 +660,11 @@ export function createMindMap({ onSelect, onEdit, onDelete, onUndo, onProgress, 
     popup.firstElementChild.focus({ preventScroll: true });
   });
   board.addEventListener('pointerdown', (event) => { if (!event.target.closest('.mind-popup')) closeMenu(); });
+  board.addEventListener('click', (event) => {
+    if (active === null || event.target.closest('.mind-card, .mind-popup')) return;
+    syncSelection(null);
+    onProgress();
+  });
   board.addEventListener('keydown', (event) => {
     if (event.key === 'Escape') closeMenu();
     if (reading || event.target.closest('.mind-popup')) return;
@@ -698,7 +706,8 @@ export function createMindMap({ onSelect, onEdit, onDelete, onUndo, onProgress, 
       snapshot = shape;
       for (const key of collapsed) if (key !== base && !headings.has(key)) collapsed.delete(key);
       for (const key of offsets.keys()) if (key !== base && !headings.has(key)) offsets.delete(key);
-      syncSelection(key === undefined ? (headings.has(active) ? active : base) : key, canUndo);
+      const current = active === null || headings.has(active) ? active : base;
+      syncSelection(key === undefined ? current : key ?? base, canUndo);
       if (rebuild) arrange();
     },
     destroy() {
