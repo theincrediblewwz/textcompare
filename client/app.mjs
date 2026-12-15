@@ -3,6 +3,7 @@ import {
   editorLink, historyLink, historyPageCount, historyPageForVersion, historyView, openSeriesDialog, versionPath,
 } from './history-view.mjs';
 import { createDraftSaver, draftPath, draftsPath, saveEditorDraft, standaloneDraft } from './editor-drafts.mjs';
+import { loadEditorModule, readEditor } from './editor-loading.mjs';
 import { lumenReview } from './lumen-view.mjs';
 import { createReadingProgress, scrollOffset } from './reading-progress.mjs';
 import { counts, exportReport, exportSeriesReport, reportView } from './report-view.mjs';
@@ -39,8 +40,9 @@ let parkedEditor;
 let lastWritingHash;
 let writingLocationSave = Promise.resolve();
 let writingRequest = 0;
+let openingEditor;
 let openingDraftRequest = 0;
-let writingError = '';
+let writingError;
 let review;
 const pendingDrafts = new Map();
 const reading = createReadingProgress();
@@ -525,59 +527,68 @@ async function loadWriting(current, resumeLast = true) {
   const generic = !current.id && !current.lumenDraft && !current.draftId;
   if (writing?.hash === location.hash) return;
   const ticket = ++writingRequest;
+  openingEditor?.abort();
+  const opening = new AbortController();
+  openingEditor = opening;
+  const read = (path) => readEditor(path, opening.signal);
   leaveWriting();
-  writingError = '';
+  writingError = undefined;
   // Keep the last editor offscreen until the draft and version have been revalidated.
   if (parkedEditor?.hash !== location.hash) render();
   let rememberedHash;
+  let moduleError;
   try {
-    const definition = import('./editor-view.mjs');
+    const definition = loadEditorModule().catch((error) => {
+      moduleError = error;
+      opening.abort();
+    });
     if (generic && resumeLast) {
-      rememberedHash = (await api(editorLocationPath, undefined, { signal: AbortSignal.timeout(2500) })
+      rememberedHash = (await read(editorLocationPath)
         .catch((error) => {
           if (error.status === 404) return null;
           throw error;
         }))?.hash;
       if (rememberedHash) current = route(rememberedHash);
     }
-    const series = current.id ? await api(`/api/series/${current.id}`) : null;
+    const series = current.id ? await read(`/api/series/${current.id}`) : null;
     const replacement = series && versionAfterDeletion(series, current.number);
     const redirectedHash = replacement ? editorLink(series.id, replacement.number) : undefined;
     if (replacement) current = { ...current, number: replacement.number };
     if (ticket !== writingRequest) return;
     let key = current.lumenDraft ? `lumen-${current.lumenDraft}` : current.id ? `series-${current.id}-${current.number}`
       : current.draftId ? `draft-${current.draftId}` : null;
-    key ??= (await api(draftsPath).catch(() => []))[0]?.key ?? `draft-${crypto.randomUUID()}`;
+    key ??= (await read(draftsPath))[0]?.key ?? `draft-${crypto.randomUUID()}`;
     await pendingDrafts.get(key)?.work;
-    const loadDraft = api(draftPath(key)).catch((error) => ({ revision: null, error: error.message }));
-    const loadProgress = reading.load(key);
+    const sourcePath = series ? `${versionPath(current.id, current.number)}/document`
+      : current.lumenDraft ? `/api/lumen/inbox/${encodeURIComponent(current.lumenDraft)}` : null;
+    const [persisted, progress, source, editorModule] = await Promise.all([
+      read(draftPath(key)), reading.load(key), sourcePath ? read(sourcePath) : null, definition,
+    ]);
+    if (moduleError) throw moduleError;
+    if (ticket !== writingRequest || route().page !== 'editor') return;
     let record;
     if (current.lumenDraft) {
-      const document = await api(`/api/lumen/inbox/${encodeURIComponent(current.lumenDraft)}`);
-      record = { ...document, savedName: document.name, savedText: document.text, lumenDraftId: current.lumenDraft };
+      record = { ...source, savedName: source.name, savedText: source.text, lumenDraftId: current.lumenDraft };
     }
     if (series) {
-      const document = await api(`${versionPath(current.id, current.number)}/document`);
       record = {
-        ...document, savedName: document.name, savedText: document.text,
+        ...source, savedName: source.name, savedText: source.text,
         exportName: versionFilename(series.initialFilename, current.number),
         title: series.title, id: current.id, number: current.number, latest: series.versions.at(-1).number,
       };
     }
     record ??= { name: '未命名.md', text: '', savedName: '未命名.md', savedText: '' };
-    const [persisted, progress] = await Promise.all([loadDraft, loadProgress]);
     record.progress = progress;
     const comparisonSlot = progress?.comparisonSlot;
     if (comparisonSlot?.id === comparisonId) record.compareSlot = comparisonSlot?.slot;
     const initial = { name: persisted.current?.name ?? record.name, text: persisted.current?.text ?? record.text };
     const queued = pendingDrafts.get(key);
     Object.assign(record, queued?.document ?? initial);
-    const { writingView } = await definition;
-    if (ticket !== writingRequest || route().page !== 'editor') return;
+    const { writingView } = editorModule;
     const hash = redirectedHash ?? rememberedHash ?? (generic ? standaloneDraft(key) : location.hash);
     const cached = parkedEditor;
     parkedEditor = undefined;
-    if (cached?.hash === hash && cached.key === key && !queued && !persisted.error
+    if (cached?.hash === hash && cached.key === key && !queued
         && cached.record.compareSlot === record.compareSlot && cached.record.latest === record.latest
         && cached.record.title === record.title && cached.record.savedText === record.savedText) {
       const draft = cached.controller.snapshot();
@@ -635,23 +646,36 @@ async function loadWriting(current, resumeLast = true) {
     if (queued) {
       pendingDrafts.delete(key);
       entry.backup.changed();
-    } else if (persisted.error) entry.controller.draftStatus('error', persisted.error);
-    else entry.controller.draftStatus(persisted.current ? 'restored' : 'ready');
+    } else entry.controller.draftStatus(persisted.current ? 'restored' : 'ready');
     writing = entry;
     resumedEditor = undefined;
-    if (generic || redirectedHash) window.history.replaceState(null, '', hash);
+    if (generic || redirectedHash || window.history.state?.editorReload) window.history.replaceState(null, '', hash);
     rememberWriting(hash);
     render();
   } catch (failure) {
     if (ticket !== writingRequest || route().page !== 'editor') return;
+    if (moduleError) {
+      // A stalled import is shared by subsequent imports in the same page.
+      if (!window.history.state?.editorReload && !draftPending() && !parkedEditor) {
+        window.history.replaceState({ editorReload: true }, '', location.href);
+        location.reload();
+        return;
+      }
+      writingError = { message: '编辑器组件加载失败。', reload: true };
+      render();
+      return;
+    }
     if (rememberedHash && failure.status === 404) return loadWriting(route(), false);
     if (resumedEditor === location.hash && failure.status === 404) {
       resumedEditor = undefined;
       window.history.replaceState(null, '', '#editor');
       return loadWriting(route(), false);
     }
-    writingError = failure.message;
+    writingError = { message: failure.message };
     render();
+  } finally {
+    opening.abort();
+    if (openingEditor === opening) openingEditor = undefined;
   }
 }
 
@@ -738,7 +762,9 @@ function render() {
   } else if (page === 'editor') {
     view = writing?.controller.element ?? h('section', { class: 'page' }, h('h1', {}, 'Markdown 编辑器'),
       writingError
-        ? h('p', { class: 'notice error', role: 'alert' }, writingError)
+        ? h('div', { class: 'notice error', role: 'alert' }, writingError.message,
+          writingError.reload ? action('重新加载', () => location.reload(), { kind: 'small' })
+            : action('重试', () => loadWriting(route()), { kind: 'small' }))
         : h('p', { class: 'muted', role: 'status' }, '正在打开编辑器…'));
   } else if (page === 'report' && comparison) {
     view = reportView(savedRevision?.report ?? comparison.report, reportMode, (mode) => {
@@ -753,7 +779,7 @@ function render() {
     workspace.replaceChildren(view);
     mountReading(view, page);
   }
-  rememberedPage = page === 'editor' ? writing?.hash ?? '#editor'
+  rememberedPage = page === 'editor' ? writing?.hash ?? location.hash
     : page === 'history' ? lastHistoryHash ?? '#history'
       : page === 'lumen' ? (lumenHash.test(location.hash) ? location.hash : '#history') : `#${page}`;
   queueReading();
@@ -773,6 +799,7 @@ function navigate() {
     return;
   }
   writingRequest++;
+  openingEditor?.abort();
   leaveWriting(true);
   if (current.page === 'history') {
     loadHistory();
