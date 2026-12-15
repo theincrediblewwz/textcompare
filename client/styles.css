@@ -428,10 +428,18 @@ h3 { font-size: 16px; }
   border: 1px solid var(--rule); border-radius: var(--radius); background: white; overflow: hidden;
 }
 .mind-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 8px 11px; border-bottom: 1px solid var(--rule); background: #f7f9fc; }
-.mind-modes { display: flex; gap: 3px; margin-inline-start: auto; }
-.mind-modes > :last-child { margin-inline-start: 6px; }
+.mind-modes { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 3px; margin-inline-start: auto; }
+.mind-reading-mode { margin-inline-start: 6px; }
 .mind-modes [aria-pressed="true"] { background: var(--blue-light); color: var(--blue); border-color: #a8bdf1; }
 .mind-workspace { position: relative; flex: 1; min-height: 0; }
+body:has(.mind-map.is-immersive) { overflow: hidden; }
+body:has(.mind-map.is-immersive) :is(.app-header, .writing-heading, .writing-notice),
+.mind-map.is-immersive :is(.mind-toolbar, .mind-zoom) { display: none; }
+.mind-map.is-immersive { position: fixed; inset: 0; z-index: 10; border: 0; border-radius: 0; }
+.mind-exit {
+  position: absolute; top: 16px; right: 16px; z-index: 5; gap: 7px;
+  padding-inline: 12px; border-radius: 18px; box-shadow: 0 2px 10px #17345a1a;
+}
 .mind-board {
   position: absolute; inset: 0; overflow: hidden; touch-action: none; overscroll-behavior: none;
   background: radial-gradient(#d8e3ef .8px, transparent .85px) 0 0 / 16px 16px #f8fafc; cursor: grab;

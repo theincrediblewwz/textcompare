@@ -91,6 +91,15 @@ export function createMindMap({ onSelect, onEdit, onDelete, onUndo, onProgress, 
     lines.style.transformOrigin = '0 0';
   }
   const readMode = action('阅读模式', () => setReading(!reading), { kind: 'small', title: '拖动文字时平移画布' });
+  readMode.classList.add('mind-reading-mode');
+  const enterImmersive = action('沉浸', () => setImmersive(true), {
+    kind: 'small', symbol: 'arrows-fullscreen', title: '只显示思维导图',
+  });
+  const exitImmersive = action('退出沉浸', () => setImmersive(false), {
+    kind: 'small', symbol: 'fullscreen-exit', title: '退出沉浸模式 (Esc)',
+  });
+  exitImmersive.classList.add('mind-exit');
+  exitImmersive.hidden = true;
   const percent = h('output', { 'aria-label': '缩放比例' }, '100%');
   const controls = h('div', { class: 'mind-zoom' },
     h('button', { type: 'button', 'aria-label': '缩小导图', onclick: () => camera.zoom(1 / 1.2) }, '−'),
@@ -102,9 +111,10 @@ export function createMindMap({ onSelect, onEdit, onDelete, onUndo, onProgress, 
       action('适应画布', () => fit(), { kind: 'small' }),
       action('定位节点', () => locate(true), { kind: 'small' }),
       autoLayout, edit, remove, undo,
-      h('div', { class: 'mind-modes', role: 'group', 'aria-label': '导图显示方式' }, titleMode, detailMode, direction, readMode),
+      h('div', { class: 'mind-modes', role: 'group', 'aria-label': '导图显示方式' },
+        titleMode, detailMode, direction, readMode, enterImmersive),
     ),
-    h('div', { class: 'mind-workspace' }, board, controls),
+    h('div', { class: 'mind-workspace' }, board, controls, exitImmersive),
   );
 
   const camera = createMindCamera(board, {
@@ -455,6 +465,39 @@ export function createMindMap({ onSelect, onEdit, onDelete, onUndo, onProgress, 
     }
   }
 
+  function handleEscape(event) {
+    if (event.key !== 'Escape' || event.isComposing || document.querySelector('dialog[open]')) return;
+    event.preventDefault();
+    if (popup) {
+      closeMenu();
+      board.focus({ preventScroll: true });
+    } else {
+      setImmersive(false);
+    }
+  }
+
+  function setImmersive(enabled) {
+    if (element.classList.contains('is-immersive') === enabled) return;
+    closeMenu();
+    const before = board.getBoundingClientRect();
+    element.classList.toggle('is-immersive', enabled);
+    exitImmersive.hidden = !enabled;
+    window.textCompareDesktop?.setImmersive?.(enabled);
+    if (enabled) document.addEventListener('keydown', handleEscape, true);
+    else document.removeEventListener('keydown', handleEscape, true);
+
+    // Keep the same point of the document at the centre of the new viewport.
+    const after = board.getBoundingClientRect();
+    camera.stop();
+    const view = camera.view();
+    camera.set({
+      ...view,
+      x: view.x + (after.width - before.width) / 2,
+      y: view.y + (after.height - before.height) / 2,
+    });
+    (enabled ? board : enterImmersive).focus({ preventScroll: true });
+  }
+
   function setReading(value) {
     reading = value;
     const selection = document.getSelection();
@@ -631,6 +674,7 @@ export function createMindMap({ onSelect, onEdit, onDelete, onUndo, onProgress, 
 
   return {
     element, position, restore, focus, wake: camera.invalidate,
+    leaveImmersive: () => setImmersive(false),
     update(source, structure, name, key, canUndo) {
       const old = headings;
       headings = new Map(structure.headings.map((node) => [node.key, node]));
@@ -658,6 +702,7 @@ export function createMindMap({ onSelect, onEdit, onDelete, onUndo, onProgress, 
       if (rebuild) arrange();
     },
     destroy() {
+      setImmersive(false);
       resize.disconnect();
       cancelAnimationFrame(measureFrame);
       camera.destroy();

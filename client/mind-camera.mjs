@@ -210,7 +210,7 @@ export function createMindCamera(board, { paint, onNodeDrag, isReading }) {
   resize.observe(board);
 
   return {
-    size, view: () => view, reducedMotion: () => reduceMotion.matches, set, travel, zoom, invalidate,
+    size, view: () => view, reducedMotion: () => reduceMotion.matches, set, stop, travel, zoom, invalidate,
     moving: () => Boolean(wheelIdle !== undefined || animation !== undefined || drag?.moved || gesture),
     destroy() {
       listeners.abort();

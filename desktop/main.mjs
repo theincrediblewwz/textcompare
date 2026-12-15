@@ -78,6 +78,10 @@ function openWindow(page) {
     },
   });
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  if (isMac) {
+    // A reload recreates the editor in normal mode.
+    window.webContents.on('did-navigate', () => window?.setWindowButtonVisibility(true));
+  }
   window.webContents.on('will-navigate', (event, url) => {
     if (new URL(url).origin !== new URL(service.url).origin) event.preventDefault();
   });
@@ -103,6 +107,11 @@ if (!app.requestSingleInstanceLock()) {
   app.on('will-quit', () => service?.server?.close());
   app.whenReady().then(async () => {
     service = await startService({ openInDesktop: openWindow, discovery: bonjour() });
+    ipcMain.on('window:immersive', (event, enabled) => {
+      if (process.platform === 'darwin' && fromWorkspace(event) && typeof enabled === 'boolean') {
+        window.setWindowButtonVisibility(!enabled);
+      }
+    });
     ipcMain.handle('storage:choose-directory', async (event, current) => {
       if (!fromWorkspace(event)) {
         throw new Error('文件夹选择只能从文本对比窗口打开。');

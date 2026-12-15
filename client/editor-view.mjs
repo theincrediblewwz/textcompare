@@ -392,6 +392,7 @@ export function writingView(record, actions) {
   }
 
   function displayMode(next) {
+    if (next !== 'map') mindMap?.leaveImmersive();
     mode = next;
     splitPanel.hidden = mode !== 'split';
     richPane.hidden = mode !== 'rich';
@@ -810,6 +811,7 @@ export function writingView(record, actions) {
   return {
     element,
     saved, snapshot, draftStatus, restore, notify,
+    deactivate() { mindMap?.leaveImmersive(); },
     activate() {
       if (started) {
         if (mode === 'rich' && positions.rich) rich.place(positions.rich.line, false, positions.rich.offset);

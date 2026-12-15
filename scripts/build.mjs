@@ -21,6 +21,7 @@ if (process.platform === 'darwin') {
 }
 
 const iconNames = [
+  'arrows-fullscreen', 'fullscreen-exit',
   'arrow-clockwise', 'arrow-counterclockwise', 'arrow-left', 'arrow-right', 'chevron-left', 'clock-history', 'download',
   'file-earmark-arrow-up', 'file-earmark-text', 'files', 'folder2-open', 'plus-lg',
   'type-bold', 'type-italic', 'type-strikethrough', 'code-slash', 'link-45deg', 'list-ul', 'list-ol', 'quote',

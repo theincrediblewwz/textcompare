@@ -461,6 +461,7 @@ function leaveWriting(park = false) {
   checkpointWriting();
   protectWriting(writing);
   if (park) {
+    writing.controller.deactivate();
     parkedEditor?.controller.destroy();
     parkedEditor = writing;
   } else writing.controller.destroy();
