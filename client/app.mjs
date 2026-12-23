@@ -3,7 +3,7 @@ import {
   editorLink, historyLink, historyPageCount, historyPageForVersion, historyView, openSeriesDialog, versionPath,
 } from './history-view.mjs';
 import { createDraftSaver, draftPath, draftsPath, saveEditorDraft, standaloneDraft } from './editor-drafts.mjs';
-import { loadEditorModule, readEditor } from './editor-loading.mjs';
+import { loadEditorModule, readEditor, readEditorSeries } from './editor-loading.mjs';
 import { lumenReview } from './lumen-view.mjs';
 import { createReadingProgress, scrollOffset } from './reading-progress.mjs';
 import { counts, exportReport, exportSeriesReport, reportView } from './report-view.mjs';
@@ -550,7 +550,11 @@ async function loadWriting(current, resumeLast = true) {
         }))?.hash;
       if (rememberedHash) current = route(rememberedHash);
     }
-    const series = current.id ? await read(`/api/series/${current.id}`) : null;
+    const status = workspace.querySelector('[role="status"]');
+    const series = current.id ? await readEditorSeries(current.id, opening.signal, () => {
+      if (status) status.textContent = '正在等待数据文件夹可用。如果系统询问访问权限，请选择「允许」，随后会自动打开原稿。';
+    }) : null;
+    if (status) status.textContent = '正在打开编辑器…';
     const replacement = series && versionAfterDeletion(series, current.number);
     const redirectedHash = replacement ? editorLink(series.id, replacement.number) : undefined;
     if (replacement) current = { ...current, number: replacement.number };

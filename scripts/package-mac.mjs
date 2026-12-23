@@ -63,6 +63,7 @@ const output = await packager({
   asar: true,
   extraResource: [bonjourHelper],
   extendInfo: {
+    NSDocumentsFolderUsageDescription: '读取你保存在「文稿」中的版本系列，并在该文件夹中保存新版本和导出文件。',
     NSLocalNetworkUsageDescription: '在这台 Mac 上发现 Lumen，以便交换 Markdown 稿件。',
     NSBonjourServices: ['_tc-lumen-md._tcp'],
   },

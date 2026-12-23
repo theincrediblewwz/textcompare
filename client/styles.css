@@ -469,7 +469,10 @@ body:has(.mind-map.is-immersive) :is(.app-header, .writing-heading, .writing-not
   color: var(--ink); background: transparent; border: 0; border-radius: 8px; text-align: left; font-size: 15px; font-weight: 700; line-height: 1.22;
 }
 .mind-node-button > span:last-child { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.mind-details .mind-node-button > span:last-child { display: block; overflow: visible; overflow-wrap: anywhere; }
+/* Measure overflow against the space left after the level badge, even for short math titles. */
+.mind-details .mind-node-button > span:last-child {
+  display: block; flex: 1; min-width: 0; overflow: visible; overflow-wrap: anywhere;
+}
 .mind-branch-toggle { flex: none; align-self: center; margin-right: 6px; width: 24px; height: 25px; border: 0; border-radius: 5px; color: #607493; background: transparent; }
 .mind-node-button:hover, .mind-branch-toggle:hover { color: var(--blue); }
 .mind-branch-toggle:hover { background: #dce8ff; }

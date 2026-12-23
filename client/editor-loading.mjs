@@ -14,6 +14,21 @@ export async function readEditor(path, signal) {
   }
 }
 
+export async function readEditorSeries(id, signal, onWaiting) {
+  const path = `/api/series/${id}?opening=1`;
+  let waiting = false;
+  while (true) {
+    signal.throwIfAborted();
+    const series = await readEditor(path, signal);
+    signal.throwIfAborted();
+    if (!series.waitingForDirectory) return series;
+    if (!waiting) onWaiting();
+    waiting = true;
+    // A live server waiting for folder access is not a failed read.
+    await new Promise((resolve) => setTimeout(resolve, 750));
+  }
+}
+
 export async function loadEditorModule() {
   let timer;
   try {

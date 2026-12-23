@@ -73,6 +73,7 @@ export function createHistoryStore(dataDirectory) {
   const configPath = join(dataDirectory, 'storage.json');
   let directory;
   let ready;
+  let scanningRoot;
   let previousWrite = Promise.resolve();
 
   function serialize(action) {
@@ -120,7 +121,10 @@ export function createHistoryStore(dataDirectory) {
     try {
       return await findSeries(root);
     } catch (error) {
-      if (['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM'].includes(error.code)) {
+      if (['EACCES', 'EPERM'].includes(error.code)) {
+        throw new RequestError(403, '无法访问数据文件夹。请在系统设置中允许「文本对比」访问该文件夹，再点重试。');
+      }
+      if (['ENOENT', 'ENOTDIR'].includes(error.code)) {
         throw new RequestError(409, '无法读取当前数据文件夹。请检查文件夹是否可用。');
       }
       throw error;
@@ -129,7 +133,16 @@ export function createHistoryStore(dataDirectory) {
 
   async function compactLibrary(signal) {
     const { directory: root } = await storage();
-    for (const entry of await catalog(root)) {
+    // The first directory listing can wait for macOS consent. Only gate on
+    // that listing, never on the subsequent snapshot maintenance.
+    scanningRoot = root;
+    let entries;
+    try {
+      entries = await catalog(root);
+    } finally {
+      scanningRoot = undefined;
+    }
+    for (const entry of entries) {
       if (signal?.aborted) return;
       await serialize(async () => {
         if (directory !== root || signal?.aborted) return;
@@ -365,6 +378,7 @@ export function createHistoryStore(dataDirectory) {
   }
 
   return {
+    checkingAccess: () => scanningRoot !== undefined && scanningRoot === directory,
     storage, compactLibrary, changeDirectory, list, create, getSeries, append, setVersionDeleted, getVersion, source, revealVersion,
     sources: async (id, number) => versionSources(await readVersion(id, number)),
     markdown: async (id, number) => (await reportDownload(id, number)).markdown,

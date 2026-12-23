@@ -179,7 +179,12 @@ async function serveAPI(request, response, url, store, lumen, drafts, reading, h
   const series = path.match(/^\/api\/series\/([a-f0-9-]+)(\/versions)?$/);
   if (series) {
     const [, id, versions] = series;
-    if (!versions && method === 'GET') return json(response, 200, await store.getSeries(id));
+    if (!versions && method === 'GET') {
+      if (url.searchParams.has('opening') && store.checkingAccess()) {
+        return json(response, 202, { waitingForDirectory: true });
+      }
+      return json(response, 200, await store.getSeries(id));
+    }
     if (versions && method === 'POST') return json(response, 201, await store.append(id, await body(request, url.origin)));
   }
   const documentExport = path.match(/^\/api\/series\/([a-f0-9-]+)\/export-document$/);
