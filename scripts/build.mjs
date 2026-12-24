@@ -21,13 +21,13 @@ if (process.platform === 'darwin') {
 }
 
 const iconNames = [
-  'arrows-fullscreen', 'fullscreen-exit',
+  'fullscreen', 'fullscreen-exit', 'book', 'gear', 'copy', 'three-dots', 'pencil-square',
+  'layout-split', 'journal-text', 'diagram-3', 'arrow-down', 'floppy', 'file-earmark-check',
   'arrow-clockwise', 'arrow-counterclockwise', 'arrow-left', 'arrow-right', 'chevron-left', 'clock-history', 'download',
   'file-earmark-arrow-up', 'file-earmark-text', 'files', 'folder2-open', 'plus-lg',
   'type-bold', 'type-italic', 'type-strikethrough', 'code-slash', 'link-45deg', 'list-ul', 'list-ol', 'quote',
 ];
 const sourceIcon = (name) => resolve(root, 'node_modules/bootstrap-icons/icons', `${name}.svg`);
-const brand = (await readFile(sourceIcon('files'), 'utf8')).replace('currentColor', '#114de9');
 const styleSources = ['prosemirror-view/style/prosemirror.css', 'katex/dist/katex.min.css']
   .map((name) => resolve(root, 'node_modules', name));
 styleSources.push(resolve(root, 'client/styles.css'));
@@ -53,7 +53,7 @@ const [bundle] = await Promise.all([
   }),
   copyFile(resolve(root, 'client/index.html'), resolve(web, 'index.html')),
   writeFile(resolve(assets, 'styles.css'), styles.join('\n')),
-  writeFile(resolve(assets, 'brand.svg'), brand),
+  copyFile(resolve(root, 'client/brand.png'), resolve(assets, 'brand.png')),
   ...iconNames.map((name) => copyFile(sourceIcon(name), resolve(assets, `${name}.svg`))),
   ...fontNames.map((name) => copyFile(resolve(katex, 'fonts', name), resolve(assets, 'fonts', name))),
 ]);

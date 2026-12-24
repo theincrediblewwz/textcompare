@@ -122,7 +122,7 @@ export function createHistoryStore(dataDirectory) {
       return await findSeries(root);
     } catch (error) {
       if (['EACCES', 'EPERM'].includes(error.code)) {
-        throw new RequestError(403, '无法访问数据文件夹。请在系统设置中允许「文本对比」访问该文件夹，再点重试。');
+        throw new RequestError(403, '无法访问数据文件夹。请在系统设置中允许「稿序」访问该文件夹，再点重试。');
       }
       if (['ENOENT', 'ENOTDIR'].includes(error.code)) {
         throw new RequestError(409, '无法读取当前数据文件夹。请检查文件夹是否可用。');

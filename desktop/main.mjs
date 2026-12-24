@@ -1,4 +1,5 @@
 import { app, BrowserWindow, Menu, dialog, ipcMain, shell } from 'electron';
+import { existsSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startService } from '../server/service.mjs';
@@ -6,7 +7,14 @@ import { bonjour } from '../server/bonjour.mjs';
 import { writeUniqueFile } from '../server/library-files.mjs';
 import { MAX_FILE_BYTES } from '../shared/documents.mjs';
 
-app.setName('文本对比');
+// Keep Chromium storage, editor preferences and the single-instance lock shared
+// with pre-rename installs. Explicit app profiles (e.g. isolated tests) win.
+const legacyProfile = join(app.getPath('appData'), '文本对比');
+if (!app.commandLine.hasSwitch('user-data-dir') && existsSync(legacyProfile)) {
+  app.setPath('userData', legacyProfile);
+  app.setPath('sessionData', legacyProfile);
+}
+app.setName('稿序');
 app.enableSandbox();
 
 let window;
@@ -41,7 +49,7 @@ function closeAfterSaving(event, proceed) {
     } finally {
       if (preparingClose === current) preparingClose = undefined;
     }
-  })().catch((error) => dialog.showErrorBox('无法关闭文本对比', error.message));
+  })().catch((error) => dialog.showErrorBox('无法关闭稿序', error.message));
 }
 
 function fromWorkspace(event) {
@@ -64,14 +72,14 @@ function openWindow(page) {
   if (hash) url.hash = hash;
 
   window = new BrowserWindow({
-    title: '文本对比',
+    title: '稿序',
     width: 1320,
     height: 900,
     minWidth: 760,
     minHeight: 540,
     backgroundColor: '#f7f9fc',
     show: false,
-    ...(isMac && { titleBarStyle: 'hidden', trafficLightPosition: { x: 16, y: 12 } }),
+    ...(isMac && { titleBarStyle: 'hidden', trafficLightPosition: { x: 14, y: 15 } }),
     webPreferences: {
       sandbox: true, contextIsolation: true, nodeIntegration: false,
       preload: fileURLToPath(new URL('./preload.cjs', import.meta.url)),
@@ -90,7 +98,7 @@ function openWindow(page) {
   window.on('close', (event) => closeAfterSaving(event, (current) => current.close()));
   window.on('closed', () => { window = undefined; approvedClose = undefined; });
   return window.loadURL(url.href).then(() => true, (error) => {
-    dialog.showErrorBox('无法打开文本对比', error.message);
+    dialog.showErrorBox('无法打开稿序', error.message);
     return false;
   });
 }
@@ -114,7 +122,7 @@ if (!app.requestSingleInstanceLock()) {
     });
     ipcMain.handle('storage:choose-directory', async (event, current) => {
       if (!fromWorkspace(event)) {
-        throw new Error('文件夹选择只能从文本对比窗口打开。');
+        throw new Error('文件夹选择只能从稿序窗口打开。');
       }
       const { canceled, filePaths } = await dialog.showOpenDialog(window, {
         title: '选择数据文件夹',
@@ -125,7 +133,7 @@ if (!app.requestSingleInstanceLock()) {
       return canceled ? '' : filePaths[0];
     });
     ipcMain.handle('document:save-markdown', async (event, draft) => {
-      if (!fromWorkspace(event)) throw new Error('请从文本对比窗口导出文档。');
+      if (!fromWorkspace(event)) throw new Error('请从稿序窗口导出文档。');
       if (typeof draft?.name !== 'string' || !/^[^/\\\x00-\x1f]{1,251}\.md$/i.test(draft.name)
         || typeof draft.text !== 'string' || draft.text.includes('\0') || Buffer.byteLength(draft.text) > MAX_FILE_BYTES) {
         throw new Error('请选择 5 MB 以内的有效 Markdown 文档。');
@@ -146,19 +154,19 @@ if (!app.requestSingleInstanceLock()) {
     });
     Menu.setApplicationMenu(Menu.buildFromTemplate([
       {
-        label: '文本对比',
+        label: '稿序',
         submenu: [
-          { role: 'about', label: '关于文本对比' },
+          { role: 'about', label: '关于稿序' },
           { label: '设置…', accelerator: 'CmdOrCtrl+,', click: () => openWindow('settings') },
           { type: 'separator' },
-          { role: 'hide', label: '隐藏文本对比' },
-          { role: 'quit', label: '退出文本对比' },
+          { role: 'hide', label: '隐藏稿序' },
+          { role: 'quit', label: '退出稿序' },
         ],
       },
       {
         label: '文件',
         submenu: [
-          { label: '打开文本对比窗口', accelerator: 'CmdOrCtrl+N', click: openWindow },
+          { label: '打开稿序窗口', accelerator: 'CmdOrCtrl+N', click: openWindow },
           { label: '在浏览器中打开', accelerator: 'CmdOrCtrl+Shift+O', click: () => shell.openExternal(service.url) },
           { role: 'close', label: '关闭窗口' },
         ],
@@ -176,7 +184,7 @@ if (!app.requestSingleInstanceLock()) {
     ]));
     openWindow();
   }).catch((error) => {
-    dialog.showErrorBox('无法启动文本对比', error.message);
+    dialog.showErrorBox('无法启动稿序', error.message);
     app.quit();
   });
 }

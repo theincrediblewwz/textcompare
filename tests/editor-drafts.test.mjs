@@ -4,6 +4,7 @@ import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { createDraftSaver } from '../client/editor-drafts.mjs';
 import { startService } from '../server/service.mjs';
 
 test('draft autosaves survive a new port, rotate five backups, and retain concurrent edits', async (t) => {
@@ -49,6 +50,9 @@ test('draft autosaves survive a new port, rotate five backups, and retain concur
   const updated = await request(endpoint);
   assert.equal(restored.conflict, false);
   assert.equal(updated.current.text, alternate.text);
+  assert.equal(restored.at, updated.current.at);
+  const duplicate = await request(endpoint, { revision: restored.revision, document: alternate });
+  assert.equal(duplicate.at, restored.at);
   assert.equal((await request(`${endpoint}/${updated.backups[0].id}`)).text, state.current.text);
   assert.equal((await request(root))[0].key, key);
 
@@ -56,6 +60,37 @@ test('draft autosaves survive a new port, rotate five backups, and retain concur
   await request(`${root}/${otherKey}`, { revision: null, document: documentAt(1) });
   assert.equal((await request(root)).length, 1);
   assert.equal((await request(endpoint)).current.text, alternate.text);
+});
+
+test('the draft light reports the stored timestamp, stays pending across writes and allows retry', async (t) => {
+  const statuses = [];
+  const initial = { name: '论文.md', text: 'A' };
+  const draft = { ...initial };
+  const saver = createDraftSaver({
+    key: 'test', initial, revision: null,
+    read: () => ({ ...draft }), onStatus: (...args) => statuses.push(args),
+  });
+  let finishFirst;
+  const at = '2026-01-01T08:11:30.000Z';
+  const ok = { json: async () => ({ revision: 'first', at, conflict: false }), ok: true };
+  const request = t.mock.method(globalThis, 'fetch', async () => ok);
+  request.mock.mockImplementationOnce(() => new Promise(resolve => { finishFirst = resolve; }));
+  request.mock.mockImplementationOnce(async () => { throw new Error('写入失败'); }, 1);
+  draft.text = 'B';
+  saver.changed();
+  const first = saver.flush();
+  await Promise.resolve();
+  draft.text = 'C';
+  saver.changed();
+  finishFirst(ok);
+  assert.equal(await first, true);
+  assert.equal(statuses.at(-1)[0], 'pending');
+  assert.equal(await saver.flush(), false);
+  assert.deepEqual(statuses.at(-1), ['error', '写入失败', at]);
+  assert.equal(saver.pending(), true);
+  assert.equal(await saver.flush(), true);
+  assert.deepEqual(statuses.at(-1), ['saved', '', at]);
+  assert.equal(saver.pending(), false);
 });
 
 test('the exact last editor version is saved across a service restart', async (t) => {

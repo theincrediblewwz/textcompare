@@ -17,14 +17,14 @@ export async function saveEditorDraft(key, revision, document, allowKeepalive = 
   return result;
 }
 
-export function createDraftSaver({ key, revision, initial, read, onStatus }) {
-  const current = { key, revision, saved: initial, changes: 0, stored: 0 };
+export function createDraftSaver({ key, revision, initial, savedAt, read, onStatus }) {
+  const current = { key, revision, saved: initial, savedAt, changes: 0, stored: 0 };
   let timer;
   let firstChange;
 
   function changed() {
     current.changes++;
-    onStatus('pending');
+    onStatus('pending', '', current.savedAt);
     firstChange ??= performance.now();
     clearTimeout(timer);
     const delay = Math.min(750, Math.max(0, 3000 - (performance.now() - firstChange)));
@@ -45,14 +45,17 @@ export function createDraftSaver({ key, revision, initial, read, onStatus }) {
         if (target.saved?.name !== draft.name || target.saved?.text !== draft.text) {
           const result = await saveEditorDraft(target.key, target.revision, draft, keepalive);
           target.saved = draft;
+          target.savedAt = result.at;
           target.conflict = result.conflict;
           if (!result.conflict) target.revision = result.revision;
         }
         target.stored = change;
-        if (target.changes === change) onStatus(target.conflict ? 'conflict' : 'saved');
+        if (target.changes === change) {
+          onStatus(target.conflict ? 'conflict' : target.revision ? 'saved' : 'ready', '', target.savedAt);
+        }
         return true;
       } catch (error) {
-        if (target.changes === change) onStatus('error', error.message);
+        if (target.changes === change) onStatus('error', error.message, target.savedAt);
         return false;
       } finally {
         if (target.saving === change) target.saving = undefined;
@@ -69,6 +72,30 @@ export function createDraftSaver({ key, revision, initial, read, onStatus }) {
 }
 
 const timeFormat = new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+
+export function draftIndicator({ show, flush }) {
+  const message = h('span', { class: 'draft-tooltip', role: 'status' });
+  const indicator = h('button', { type: 'button', class: 'draft-indicator', onclick: show }, message);
+  const warning = h('div', { class: 'draft-warning notice error', role: 'alert', hidden: true });
+  const labels = {
+    ready: '暂无修改', pending: '正在保存草稿…', saved: '草稿已自动保存', restored: '已恢复自动保存的草稿',
+    conflict: '另一窗口已更新，这份稿件已另存为备份', error: '草稿保存失败',
+  };
+  function update(state, detail, at) {
+    const text = detail ? labels[state] + ' · ' + detail : labels[state];
+    const lastSaved = at ? ' · ' + timeFormat.format(new Date(at)) : '';
+    indicator.dataset.state = state;
+    indicator.setAttribute('aria-label', text + lastSaved + '，打开草稿备份');
+    message.textContent = text + lastSaved;
+    warning.hidden = state !== 'error' && state !== 'conflict';
+    if (!warning.hidden) {
+      warning.replaceChildren(text, state === 'error'
+        ? action('重试保存', () => flush(), { kind: 'small' })
+        : action('查看备份', show, { kind: 'small' }));
+    }
+  }
+  return { indicator, warning, update };
+}
 
 export function draftRecovery({ key, flush, restore, openDraft }) {
   const status = h('p', { class: 'notice error', role: 'alert', hidden: true });
@@ -139,5 +166,5 @@ export function draftRecovery({ key, flush, restore, openDraft }) {
     } catch (error) { loading.remove(); failure(error); }
   });
 
-  return { dialog, button: action('草稿备份', show, { kind: 'small' }) };
+  return { dialog, show, button: action('草稿备份', show, { kind: 'small' }) };
 }

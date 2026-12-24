@@ -3,7 +3,7 @@ import { bonjour } from './bonjour.mjs';
 
 try {
   const { url, server } = await startService({ discovery: bonjour() });
-  console.log(`文本对比  ${url}`);
+  console.log(`稿序  ${url}`);
   if (server) {
     const close = () => server.close();
     process.once('SIGINT', close);

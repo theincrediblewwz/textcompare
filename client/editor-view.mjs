@@ -5,10 +5,10 @@ import { DOCUMENT_EXTENSIONS, MAX_FILE_BYTES } from '../shared/documents.mjs';
 import { numericHeading } from '../shared/markdown-headings.mjs';
 import { headingAtLine, markdownStructure, removeSection } from '../shared/markdown-structure.mjs';
 import { createOutline } from './editor-outline.mjs';
-import { draftRecovery } from './editor-drafts.mjs';
+import { draftIndicator, draftRecovery } from './editor-drafts.mjs';
 import { lumenTransfers } from './lumen-view.mjs';
 import { scrollOffset } from './reading-progress.mjs';
-import { action, api, bindDropTarget, downloadText, dropFile, fileInput, h, readDocument } from './ui.mjs';
+import { action, api, bindDropTarget, downloadText, dropFile, fileInput, h, icon, readDocument, tool } from './ui.mjs';
 import { createWritingPreview } from './writing-preview.mjs';
 
 const writingMarker = '【】';
@@ -32,11 +32,11 @@ export function writingView(record, actions) {
   });
   const richPane = h('div', { class: 'writing-rich markdown-reading', hidden: true });
   const status = h('div', { class: 'notice writing-notice', role: 'status', hidden: true });
-  const versionLabel = h('p', { class: 'writing-version muted' });
-  const dirtyLabel = h('span', { class: 'writing-dirty muted', role: 'status' });
+  const fileDisplay = h('span', { class: 'writing-filename', 'aria-hidden': 'true' });
+  const versionLabel = h('span', { class: 'writing-version', id: 'writing-version' });
   const fileName = h('input', {
     type: 'text', value: record.name, maxlength: '255', 'aria-label': '文档文件名',
-    spellcheck: 'false', autocomplete: 'off',
+    spellcheck: 'false', autocomplete: 'off', 'aria-describedby': 'writing-version',
   });
   let rich;
   let parkedRich;
@@ -192,22 +192,28 @@ export function writingView(record, actions) {
     status.classList.toggle('error', failed);
   }
 
+  function displayFilename() {
+    const name = fileName.value || '未命名.md';
+    const suffix = name.match(/(?:-V\d+)?\.(?:md|markdown|mdown|mkd|txt)$/i)?.[0] ?? '';
+    fileDisplay.replaceChildren(h('span', {}, name.slice(0, name.length - suffix.length)), suffix);
+    fileName.title = [name, versionLabel.textContent].filter(Boolean).join(' · ');
+  }
+
   function updateControls() {
-    save.textContent = saving ? '正在保存…' : (record.id ? '保存为新版本' : '保存到系列');
+    const label = saving ? '正在保存…' : (record.id ? '保存为新版本' : '保存到系列');
+    save.querySelector('span').textContent = label;
+    save.setAttribute('aria-label', label);
+    save.title = label + ' (⌘S)';
     save.disabled = saving;
     versionLabel.textContent = record.id
       ? `${record.title} · v${record.number}${record.number !== record.latest ? ` · 保存时与最新的 v${record.latest} 比较` : ''}`
       : record.lumenDraftId ? '来自 Lumen' : '';
-    versionLabel.hidden = !record.id && !record.lumenDraftId;
-  }
-
-  function draftStatus(state, message) {
-    const labels = {
-      ready: '草稿自动保存', pending: '正在备份草稿…', saved: '草稿已自动保存', restored: '已恢复自动保存的草稿',
-      conflict: '另一窗口已更新，这份稿件已另存为备份', error: '草稿备份失败',
-    };
-    dirtyLabel.textContent = message && state === 'error' ? `${labels.error} · ${message}` : labels[state];
-    dirtyLabel.classList.toggle('draft-save-error', state === 'error');
+    versionLabel.hidden = !versionLabel.textContent;
+    if (record.id && record.number !== record.latest) {
+      save.title += ' · ' + versionLabel.textContent;
+      save.setAttribute('aria-describedby', versionLabel.id);
+    } else save.removeAttribute('aria-describedby');
+    displayFilename();
   }
 
   const splitPanel = h('div', { class: 'writing-split' },
@@ -363,7 +369,7 @@ export function writingView(record, actions) {
     replaceSource(after);
     actions.changed();
     syncDocument({ selectMap: true });
-    notify('已删除分支，可撤销。');
+    mindMap.showFeedback('已删除分支', true);
   }
 
   function undoBranch() {
@@ -375,7 +381,7 @@ export function writingView(record, actions) {
     actions.changed();
     activeLine = undo.line;
     syncDocument({ selectMap: true });
-    notify('已恢复分支。');
+    mindMap.showFeedback('已恢复分支');
   }
 
   function closeRich(park = false) {
@@ -397,6 +403,7 @@ export function writingView(record, actions) {
     splitPanel.hidden = mode !== 'split';
     richPane.hidden = mode !== 'rich';
     mapPane.hidden = mode !== 'map';
+    if (mindMap) mindMap.modes.hidden = mindMap.menu.hidden = mapPane.hidden;
     outline.pane.hidden = !outlineOpen || mode === 'map';
     outlineButton.hidden = mode === 'map';
     writingTools.hidden = mode === 'map';
@@ -472,6 +479,8 @@ export function writingView(record, actions) {
             renderHeading: livePreview.heading,
           });
           mapPane.append(mindMap.element);
+          modeGroup.after(mindMap.modes);
+          writingTools.after(mindMap.menu);
         }
         syncDocument({ reveal: Boolean(jump), selectMap: next === 'map' && (Boolean(jump) || (newMap && !positions.map)) });
         foldHeadings(outline.currentFolds());
@@ -508,17 +517,18 @@ export function writingView(record, actions) {
   }
 
   const modes = new Map([
-    ['split', action('分栏', () => changeMode('split'), { kind: 'small' })],
-    ['rich', action('所见即所得', () => changeMode('rich'), { kind: 'small' })],
-    ['map', action('思维导图', () => changeMode('map'), { kind: 'small' })],
+    ['split', tool('分栏', 'layout-split', () => changeMode('split'))],
+    ['rich', tool('所见即所得', 'journal-text', () => changeMode('rich'))],
+    ['map', tool('思维导图', 'diagram-3', () => changeMode('map'))],
   ]);
-  const outlineButton = action('目录', () => {
+  const modeGroup = h('div', { class: 'writing-modes', role: 'group', 'aria-label': '编辑模式' }, [...modes.values()]);
+  const outlineButton = tool('目录', 'list-ul', () => {
     outlineOpen = !outlineOpen;
     outlineButton.setAttribute('aria-pressed', String(outlineOpen));
     outline.pane.hidden = !outlineOpen;
     if (outlineOpen) { syncDocument(); outline.paint(); }
     if (mode === 'split') editor.requestMeasure();
-  }, { kind: 'small' });
+  });
   outlineButton.setAttribute('aria-pressed', 'false');
 
   const insertMarker = action('插入【】', () => {
@@ -652,10 +662,11 @@ export function writingView(record, actions) {
     exportDialog.close();
     void exportTo(destination);
   }
-  const exportMarkdown = action('导出 Markdown', () => {
+  const exportMarkdown = tool('导出 Markdown', 'download', () => {
     if (record.id) exportDialog.showModal();
     else void exportTo('file');
-  }, { symbol: 'download' });
+  });
+  exportMarkdown.classList.add('icon-only');
 
   const sendToLumen = action(record.lumenDraftId ? '送回原白板' : '送到 Lumen', async () => {
     sendToLumen.disabled = true;
@@ -681,7 +692,7 @@ export function writingView(record, actions) {
     }
   });
 
-  const save = action('保存为新版本', async () => {
+  const save = tool('保存为新版本', 'floppy', async () => {
     if (saving) return;
     try {
       const draft = validatedDraft();
@@ -699,7 +710,7 @@ export function writingView(record, actions) {
       saving = false;
       updateControls();
     }
-  }, { kind: 'primary' });
+  }, 'primary');
 
   function saved(result, draft) {
     if (readDraft().name === draft.name) fileName.value = result.filename;
@@ -719,6 +730,7 @@ export function writingView(record, actions) {
     closeRich();
     if (previousMode === 'rich') displayMode('split');
     fileName.value = document.name;
+    displayFilename();
     replaceSource(document.text);
     activeLine = 1;
     actions.changed();
@@ -728,6 +740,7 @@ export function writingView(record, actions) {
   }
 
   const recovery = draftRecovery({ key: actions.key, flush: actions.flush, restore: actions.restore, openDraft: actions.openDraft });
+  const drafts = draftIndicator({ show: recovery.show, flush: actions.flush });
 
   async function openFile(item) {
     const request = ++openingFile;
@@ -739,11 +752,11 @@ export function writingView(record, actions) {
     }
   }
   const file = fileInput('选择要编辑的 Markdown', openFile);
-  const moreToggle = h('summary', { class: 'button button-secondary' }, '更多',
-    h('span', { 'aria-hidden': 'true', class: 'writing-more-arrow' }, '⌄'));
+  const moreToggle = h('summary', { class: 'button button-secondary', title: '更多', 'aria-label': '更多' }, icon('three-dots'));
   const more = h('details', { class: 'writing-more' }, moreToggle,
     h('div', { class: 'writing-more-panel', 'aria-label': '更多编辑操作', role: 'group',
       onclick: (event) => { if (event.target.closest('button')) more.open = false; } },
+    versionLabel,
     h('div', { class: 'writing-more-group', role: 'group', 'aria-label': '文件与备份' },
       action('新建', () => actions.open({ name: '未命名.md', text: '' })),
       action('打开文件', () => file.click()), recovery.button),
@@ -766,6 +779,11 @@ export function writingView(record, actions) {
   const element = h('section', {
     class: 'page writing-page',
     onkeydown: (event) => {
+      if (mode === 'map' && !event.isComposing && (event.metaKey || event.ctrlKey)
+          && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'z'
+          && !event.target.closest('input, textarea, [contenteditable], dialog') && mindMap?.undoDeletion()) {
+        event.preventDefault();
+      }
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
         event.preventDefault();
         save.click();
@@ -773,20 +791,18 @@ export function writingView(record, actions) {
     },
   },
     h('header', { class: 'writing-heading' },
-      h('div', { class: 'writing-identity' },
-        h('div', { class: 'writing-name' }, h('h1', { class: 'sr-only' }, 'Markdown 编辑器'), fileName,
-          h('div', { class: 'writing-caption' }, versionLabel, dirtyLabel)),
-        h('div', { class: 'writing-modes', role: 'group', 'aria-label': '编辑模式' }, [...modes.values()]),
-      ),
+      h('h1', { class: 'sr-only' }, 'Markdown 编辑器'),
+      h('div', { class: 'writing-name' }, fileName, fileDisplay),
+      modeGroup,
       h('div', { class: 'actions writing-actions' },
         outlineButton, file, exportMarkdown,
-        record.compareSlot ? action('应用到对比', () => {
+        record.compareSlot ? tool('应用到对比', 'file-earmark-check', () => {
           try { actions.apply(validatedDraft()); } catch (error) { notify(error.message, true); }
         }) : null,
         save, more,
       ),
     ),
-    status, h('div', { class: 'writing-body' }, outline.pane, splitPanel, richPane, mapPane,
+    drafts.warning, status, h('div', { class: 'writing-body' }, outline.pane, splitPanel, richPane, mapPane,
       h('div', { class: 'writing-drop-prompt', 'aria-hidden': 'true' }, h('span', {}, '松开以打开文档'))),
     recovery.dialog, headingDialog, exportDialog,
   );
@@ -796,7 +812,7 @@ export function writingView(record, actions) {
   });
   element.addEventListener('scroll', actions.progress, { capture: true, passive: true });
 
-  fileName.addEventListener('input', () => { actions.changed(); scheduleSync(); });
+  fileName.addEventListener('input', () => { displayFilename(); actions.changed(); scheduleSync(); });
   updateControls();
   displayMode('split');
   syncDocument();
@@ -810,7 +826,7 @@ export function writingView(record, actions) {
 
   return {
     element,
-    saved, snapshot, draftStatus, restore, notify,
+    saved, snapshot, indicator: drafts.indicator, draftStatus: drafts.update, restore, notify,
     deactivate() { mindMap?.leaveImmersive(); },
     activate() {
       if (started) {

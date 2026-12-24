@@ -4,7 +4,7 @@ import { branchPath, layoutTree } from '../shared/lumen-tree-layout.mjs';
 import { sectionBody } from '../shared/markdown-structure.mjs';
 import { createMindCamera } from './mind-camera.mjs';
 import { scrollOffset } from './reading-progress.mjs';
-import { action, h } from './ui.mjs';
+import { action, h, tool } from './ui.mjs';
 import { createMindBody } from './mind-body.mjs';
 
 const svg = 'http://www.w3.org/2000/svg';
@@ -71,31 +71,54 @@ export function createMindMap({ onSelect, onEdit, onDelete, onUndo, onProgress, 
   layout.append(lines);
   const board = h('div', { class: 'mind-board', tabindex: '0', 'aria-label': '思维导图画布' }, layout);
 
+  function resetLayout() {
+    if (reading || (offsets.size && !window.confirm('自动排布会清除手动移动过的节点位置。继续吗？'))) return;
+    offsets.clear();
+    arrange();
+    fit();
+    onProgress();
+  }
   const locateNode = action('定位节点', () => locate(true), { kind: 'small' });
-  const edit = action('编辑节点', () => onEdit(headings.get(active)), { kind: 'small' });
-  const remove = action('删除分支', () => onDelete(headings.get(active)), { kind: 'small' });
-  const undo = action('撤销', onUndo, { kind: 'small', disabled: true });
-  const autoLayout = action('自动排布', () => { offsets.clear(); arrange(); fit(); }, { kind: 'small' });
+  const undo = action('撤销删除分支', onUndo, { kind: 'small', disabled: true, title: '撤销删除分支 (⌘Z)' });
+  const autoLayout = action('自动排布', resetLayout, { kind: 'small' });
+  const menu = h('div', { class: 'writing-more-group', role: 'group', 'aria-label': '画布操作' },
+    action('适应画布', () => fit(), { kind: 'small' }), locateNode, autoLayout, undo);
+  const feedback = h('div', { class: 'mind-feedback', role: 'status', hidden: true });
+  let feedbackTimer;
+  function showFeedback(text, canUndo) {
+    clearTimeout(feedbackTimer);
+    feedback.replaceChildren(text);
+    if (canUndo) feedback.append(action('撤销', onUndo, { kind: 'link' }));
+    feedback.hidden = false;
+    board.focus({ preventScroll: true });
+    feedbackTimer = setTimeout(() => { feedback.hidden = true; }, 6500);
+  }
   const titleMode = action('标题', () => showDetails(false), { kind: 'small' });
   const detailMode = action('详情', () => showDetails(true), { kind: 'small' });
-  const direction = action('↓ 纵向展开', () => {
+  const direction = tool('横向展开', 'arrow-right', () => {
     setDirection(!vertical);
     restoredAnchor = undefined;
     titleReturn = undefined;
     arrange(true);
     onProgress();
-  }, { kind: 'small', title: '切换展开方向' });
+  });
   function setDirection(down) {
     vertical = down;
-    direction.textContent = vertical ? '→ 横向展开' : '↓ 纵向展开';
+    const label = vertical ? '纵向展开' : '横向展开';
+    direction.querySelector('.icon').src = vertical ? '/assets/arrow-down.svg' : '/assets/arrow-right.svg';
+    direction.querySelector('span').textContent = label;
+    direction.title = vertical ? '切换到横向展开' : '切换到纵向展开';
+    direction.setAttribute('aria-label', label + '，' + direction.title);
     lines.style.transform = vertical ? 'matrix(0, 1, 1, 0, 0, 0)' : '';
     lines.style.transformOrigin = '0 0';
   }
-  const readMode = action('阅读模式', () => setReading(!reading), { kind: 'small', title: '拖动文字时平移画布' });
+  setDirection(false);
+  const readMode = tool('阅读模式', 'book', () => setReading(!reading));
+  readMode.title = '阅读模式 · 在文字上拖动也可平移画布';
+  readMode.querySelector('span').textContent = '阅读';
   readMode.classList.add('mind-reading-mode');
-  const enterImmersive = action('沉浸', () => setImmersive(true), {
-    kind: 'small', symbol: 'arrows-fullscreen', title: '只显示思维导图',
-  });
+  const enterImmersive = tool('沉浸', 'fullscreen', () => setImmersive(true));
+  enterImmersive.classList.add('icon-only');
   const exitImmersive = action('', () => setImmersive(false), {
     kind: 'small', symbol: 'fullscreen-exit',
   });
@@ -109,19 +132,19 @@ export function createMindMap({ onSelect, onEdit, onDelete, onUndo, onProgress, 
     percent,
     h('button', { type: 'button', 'aria-label': '放大导图', onclick: () => camera.zoom(1.2) }, '+'),
   );
+  const modes = h('div', { class: 'mind-modes', role: 'group', 'aria-label': '导图显示方式' },
+    h('div', { class: 'mind-detail-group' }, titleMode, detailMode), direction, readMode, enterImmersive);
   const element = h('section', { class: 'mind-map', 'aria-label': '编辑文档思维导图' },
-    h('div', { class: 'mind-toolbar' },
-      action('适应画布', () => fit(), { kind: 'small' }),
-      locateNode, autoLayout, edit, remove, undo,
-      h('div', { class: 'mind-modes', role: 'group', 'aria-label': '导图显示方式' },
-        titleMode, detailMode, direction, readMode, enterImmersive),
-    ),
-    h('div', { class: 'mind-workspace' }, board, controls, exitImmersive),
-  );
+    h('div', { class: 'mind-workspace' }, board, controls, exitImmersive, feedback));
 
   const camera = createMindCamera(board, {
     paint,
     isReading: () => reading,
+    onResize(dx, dy) {
+      if (!titleReturn) return;
+      const { view } = titleReturn;
+      titleReturn = { ...titleReturn, view: { ...view, x: view.x + dx, y: view.y + dy } };
+    },
     onNodeDrag(key, delta, stage) {
       if (stage === 'start') {
         dragOrigin = offsets.get(key) ?? { x: 0, y: 0 };
@@ -170,7 +193,7 @@ export function createMindMap({ onSelect, onEdit, onDelete, onUndo, onProgress, 
     const estimate = detailHeight(body);
     return {
       key, title, body, estimate, level: heading?.level, expandable: children.length > 0,
-      w: measured?.w ?? (details ? 284 : 226), h: measured?.h ?? estimate,
+      w: measured?.w ?? (details ? 308 : 226), h: measured?.h ?? estimate,
       children: collapsed.has(key) ? [] : children.map(branch),
     };
   }
@@ -227,11 +250,11 @@ export function createMindMap({ onSelect, onEdit, onDelete, onUndo, onProgress, 
   function edge(node, box, positions) {
     const cached = !movement && edgeGeometry.get(node.key);
     if (cached) return cached;
-    const parent = vertical ? { x: box.y + box.h, y: box.x + box.w / 2 } : { x: box.x + box.w, y: box.y + Math.min(box.h, titleHeight) / 2 };
+    const parent = vertical ? { x: box.y + box.h, y: box.x + box.w / 2 } : { x: box.x + box.w, y: box.y + box.h / 2 };
     let x = parent.x, y = parent.y, right = x, bottom = y;
     const children = node.children.map((child) => {
       const box = coordinate(child.key, positions);
-      const point = vertical ? { x: box.y, y: box.x + box.w / 2 } : { x: box.x, y: box.y + Math.min(box.h, titleHeight) / 2 };
+      const point = vertical ? { x: box.y, y: box.x + box.w / 2 } : { x: box.x, y: box.y + box.h / 2 };
       x = Math.min(x, point.x);
       y = Math.min(y, point.y);
       right = Math.max(right, point.x);
@@ -460,8 +483,7 @@ export function createMindMap({ onSelect, onEdit, onDelete, onUndo, onProgress, 
     if (canUndo !== undefined) undoAvailable = canUndo;
     undo.disabled = reading || !undoAvailable;
     locateNode.disabled = active === null;
-    edit.disabled = reading || active === null;
-    remove.disabled = reading || !headings.has(active);
+    if (undo.disabled) feedback.hidden = true;
     for (const [id, { card, label }] of mounted) {
       card.dataset.active = String(id === active);
       label.setAttribute('aria-pressed', String(id === active));
@@ -482,22 +504,14 @@ export function createMindMap({ onSelect, onEdit, onDelete, onUndo, onProgress, 
   function setImmersive(enabled) {
     if (element.classList.contains('is-immersive') === enabled) return;
     closeMenu();
-    const before = board.getBoundingClientRect();
+    camera.resizeView();
     element.classList.toggle('is-immersive', enabled);
     exitImmersive.hidden = !enabled;
     window.textCompareDesktop?.setImmersive?.(enabled);
     if (enabled) document.addEventListener('keydown', handleEscape, true);
     else document.removeEventListener('keydown', handleEscape, true);
 
-    // Keep the same point of the document at the centre of the new viewport.
-    const after = board.getBoundingClientRect();
-    camera.stop();
-    const view = camera.view();
-    camera.set({
-      ...view,
-      x: view.x + (after.width - before.width) / 2,
-      y: view.y + (after.height - before.height) / 2,
-    });
+    camera.resizeView();
     (enabled ? board : enterImmersive).focus({ preventScroll: true });
   }
 
@@ -641,18 +655,22 @@ export function createMindMap({ onSelect, onEdit, onDelete, onUndo, onProgress, 
 
   board.addEventListener('contextmenu', (event) => {
     const card = event.target.closest('.mind-card');
-    if (!card) { closeMenu(); return; }
     event.preventDefault();
-    const key = card.dataset.key;
-    select(key);
+    const key = card?.dataset.key;
+    if (card) select(key);
     closeMenu();
     const menuItem = (label, run) => h('button', { type: 'button', role: 'menuitem', onclick: () => { closeMenu(); run(); } }, label);
-    popup = h('div', { class: 'mind-popup', role: 'menu', 'aria-label': '节点操作' },
+    popup = h('div', { class: 'mind-popup', role: 'menu', 'aria-label': card ? '节点操作' : '画布操作' }, card ? [
       !reading ? menuItem('编辑节点', () => onEdit(headings.get(key))) : null,
       boxes.get(key).expandable ? menuItem(collapsed.has(key) ? '展开分支' : '折叠分支', () => toggleBranch(key)) : null,
       menuItem('定位节点', () => locate(true)),
       !reading && key !== base ? menuItem('删除分支', () => onDelete(headings.get(key))) : null,
-    );
+    ] : [
+      menuItem('适应画布', () => fit()),
+      active !== null ? menuItem('定位节点', () => locate(true)) : null,
+      !reading ? menuItem('自动排布', resetLayout) : null,
+      !undo.disabled ? menuItem('撤销删除分支', onUndo) : null,
+    ]);
     board.append(popup);
     const rect = board.getBoundingClientRect();
     popup.style.left = Math.max(4, Math.min(event.clientX - rect.left, rect.width - popup.offsetWidth - 4)) + 'px';
@@ -666,7 +684,7 @@ export function createMindMap({ onSelect, onEdit, onDelete, onUndo, onProgress, 
     onProgress();
   });
   board.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape') closeMenu();
+    if (event.key === 'Escape') { closeMenu(); board.focus({ preventScroll: true }); }
     if (reading || event.target.closest('.mind-popup')) return;
     if (event.key === 'Delete' || event.key === 'Backspace') {
       const heading = headings.get(active);
@@ -681,7 +699,13 @@ export function createMindMap({ onSelect, onEdit, onDelete, onUndo, onProgress, 
   readMode.setAttribute('aria-pressed', 'false');
 
   return {
-    element, position, restore, focus, wake: camera.invalidate,
+    element, modes, menu, position, restore, focus, showFeedback, wake: camera.invalidate,
+    undoDeletion() {
+      if (undo.disabled) return false;
+      closeMenu();
+      onUndo();
+      return true;
+    },
     leaveImmersive: () => setImmersive(false),
     update(source, structure, name, key, canUndo) {
       const old = headings;
@@ -711,6 +735,7 @@ export function createMindMap({ onSelect, onEdit, onDelete, onUndo, onProgress, 
       if (rebuild) arrange();
     },
     destroy() {
+      clearTimeout(feedbackTimer);
       setImmersive(false);
       resize.disconnect();
       cancelAnimationFrame(measureFrame);

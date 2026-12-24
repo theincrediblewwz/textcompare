@@ -1,4 +1,6 @@
-# TextCompare 与 Lumen 的 Markdown 联动协议 v1
+# 稿序与 Lumen 的 Markdown 联动协议 v1
+
+从 0.6.0 起，TextCompare 更名为「稿序」。为兼容现有 Lumen 客户端，文中的 TextCompare 仍指稿序，服务发现、协议标识和端口规则保持不变。
 
 TextCompare 可以把当前稿件送到 Lumen 编辑，再接收回传稿并打开对比。Lumen 也可以主动把一块 Markdown 文档白板送到 TextCompare，编辑后可回到原白板审阅。
 

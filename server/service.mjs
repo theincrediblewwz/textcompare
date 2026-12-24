@@ -25,6 +25,7 @@ const draftRoute = new RegExp(`^/api/editor-drafts/((?:draft|lumen)-${uuidPatter
 const TYPES = {
   '.css': 'text/css; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
+  '.png': 'image/png',
   '.svg': 'image/svg+xml',
   '.html': 'text/html; charset=utf-8',
   '.woff2': 'font/woff2',
@@ -58,7 +59,7 @@ function sendMarkdown(response, filename, markdown) {
 
 async function body(request, origin, limit = MAX_REQUEST_BYTES) {
   if (request.headers.origin && request.headers.origin !== origin) {
-    throw new RequestError(403, '请在文本对比页面中提交。');
+    throw new RequestError(403, '请在稿序页面中提交。');
   }
   if (request.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') {
     throw new RequestError(415, '请求格式不正确。');
@@ -87,7 +88,7 @@ async function body(request, origin, limit = MAX_REQUEST_BYTES) {
 async function serveAPI(request, response, url, store, lumen, drafts, reading, health) {
   const path = url.pathname;
   const method = request.method;
-  if (request.headers['sec-fetch-site'] === 'cross-site') throw new RequestError(403, '请从本机打开文本对比。');
+  if (request.headers['sec-fetch-site'] === 'cross-site') throw new RequestError(403, '请从本机打开稿序。');
 
   if (path === '/api/health' && method === 'GET') return json(response, 200, health);
   const progress = path.match(readingRoute);
@@ -241,14 +242,14 @@ async function serveAPI(request, response, url, store, lumen, drafts, reading, h
 
 async function handle(request, response, port, store, lumen, drafts, reading, health) {
   const authority = `${HOST}:${port}`;
-  if (request.headers.host !== authority) throw new RequestError(403, '请使用本机地址打开文本对比。');
+  if (request.headers.host !== authority) throw new RequestError(403, '请使用本机地址打开稿序。');
   const url = new URL(request.url, `http://${authority}`);
   if (url.host !== authority) throw new RequestError(400, '地址不正确。');
   if (url.pathname.startsWith('/api/')) return serveAPI(request, response, url, store, lumen, drafts, reading, health);
   if (request.method !== 'GET' && request.method !== 'HEAD') throw new RequestError(405, '请求方式不支持。');
 
   const file = url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
-  if (!/^(?:index\.html|assets\/(?:app\.js|compare-worker\.js|preview-worker\.js|chunk-[a-zA-Z0-9_-]+\.js|styles\.css|[a-z0-9-]+\.svg|fonts\/KaTeX_[A-Za-z0-9-]+\.woff2))$/.test(file)) {
+  if (!/^(?:index\.html|assets\/(?:app\.js|compare-worker\.js|preview-worker\.js|chunk-[a-zA-Z0-9_-]+\.js|styles\.css|brand\.png|[a-z0-9-]+\.svg|fonts\/KaTeX_[A-Za-z0-9-]+\.woff2))$/.test(file)) {
     throw new RequestError(404, '找不到这个页面。');
   }
   const content = await readFile(join(WEB_ROOT, file));
@@ -320,7 +321,7 @@ export async function startService({
     const running = await existingHealth(port);
     if (compatible(running)) return { url: serviceUrl(port), server: null };
     if (running?.app === APP_ID && (!running.workspace || running.workspace === workspace)) {
-      throw new Error('本机已有一个旧版文本对比服务，请先结束它再打开新版。');
+      throw new Error('本机已有一个旧版稿序服务，请先结束它再打开新版。');
     }
     if (!discovery?.available) throw new Error(`本机端口 ${port} 已被其他程序占用。`);
     await listen(server, 0);

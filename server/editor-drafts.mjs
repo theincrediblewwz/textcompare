@@ -88,9 +88,8 @@ export function createEditorDraftStore(dataDirectory) {
     return serial(key, async () => {
       const { current, backups } = await manifest(key);
       const conflict = current !== null && current.id !== revision && current.hash !== hash;
-      if (current?.hash === hash || (conflict && backups.some((item) => item.hash === hash))) {
-        return { revision: current.id, conflict };
-      }
+      const existing = current?.hash === hash ? current : conflict && backups.find((item) => item.hash === hash);
+      if (existing) return { revision: current.id, conflict, at: existing.at };
 
       const id = randomUUID();
       const item = { id, name: document.name, at: new Date().toISOString(), hash };
@@ -112,7 +111,7 @@ export function createEditorDraftStore(dataDirectory) {
       const retained = new Set([next.current, ...next.backups].map((entry) => entry.id));
       await Promise.allSettled(previous.filter((entry) => !retained.has(entry.id))
         .map(({ id: old }) => rm(join(directory, `${old}.json`), { force: true })));
-      return { revision: next.current.id, conflict };
+      return { revision: next.current.id, conflict, at: item.at };
     });
   }
 

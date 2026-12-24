@@ -17,6 +17,8 @@ if (new URLSearchParams(location.search).get('window') === 'mac') {
 
 const workspace = document.getElementById('workspace');
 const editorNav = document.getElementById('nav-editor');
+const brand = document.querySelector('.brand');
+const draftSlot = document.getElementById('draft-slot');
 const historyNav = document.getElementById('nav-history');
 const editorLocationPath = '/api/editor-location';
 const lumenHash = /^#lumen\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}(?:\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})?$/;
@@ -98,7 +100,7 @@ worker.addEventListener('message', ({ data }) => {
 });
 worker.addEventListener('error', () => {
   pending = false;
-  announceError('暂时无法启动文本对比。请重新打开页面再试。');
+  announceError('暂时无法启动对比引擎。请重新打开页面再试。');
 });
 
 function setCompareFile(slot, document) {
@@ -490,14 +492,18 @@ async function startDraft(document, compareSlot) {
   }
 }
 
-function bindDraft(entry, revision, initial) {
-  entry.backup = createDraftSaver({ key: entry.key, revision, initial,
-    read: entry.controller.snapshot, onStatus: entry.controller.draftStatus });
+function bindDraft(entry, revision, initial, savedAt) {
+  const backup = createDraftSaver({ key: entry.key, revision, initial, savedAt,
+    read: entry.controller.snapshot, onStatus(...args) {
+      // A write for the previous version can finish after “保存为新版本”.
+      if (entry.backup === backup) entry.controller.draftStatus(...args);
+    } });
+  entry.backup = backup;
 }
 
 function rememberWriting(hash) {
   lastWritingHash = hash;
-  editorNav.href = hash;
+  brand.href = editorNav.href = hash;
   writingLocationSave = writingLocationSave.then(() => api(editorLocationPath, { hash }, {
     keepalive: true, signal: AbortSignal.timeout(2500),
   })).catch(() => {
@@ -598,7 +604,7 @@ async function loadWriting(current, resumeLast = true) {
       const draft = cached.controller.snapshot();
       if (draft.name === record.name && draft.text === record.text) {
         writing = cached;
-        bindDraft(cached, persisted.revision, initial);
+        bindDraft(cached, persisted.revision, initial, persisted.current?.at);
         render();
         return;
       }
@@ -646,11 +652,11 @@ async function loadWriting(current, resumeLast = true) {
         storedWriting(entry, result, draft, record.title);
       },
     });
-    bindDraft(entry, persisted.revision, initial);
+    bindDraft(entry, persisted.revision, initial, persisted.current?.at);
     if (queued) {
       pendingDrafts.delete(key);
       entry.backup.changed();
-    } else entry.controller.draftStatus(persisted.current ? 'restored' : 'ready');
+    } else entry.controller.draftStatus(persisted.current ? 'restored' : 'ready', '', persisted.current?.at);
     writing = entry;
     resumedEditor = undefined;
     if (generic || redirectedHash || window.history.state?.editorReload) window.history.replaceState(null, '', hash);
@@ -740,7 +746,7 @@ function mountReading(view, page) {
 function render() {
   const { page } = route();
   capturePage();
-  editorNav.href = page === 'editor' ? location.hash : (lastWritingHash ?? editorLink());
+  brand.href = editorNav.href = page === 'editor' ? location.hash : (lastWritingHash ?? editorLink());
   historyNav.href = lastHistoryHash ?? '#history';
   const active = page === 'report' ? 'compare' : page === 'lumen' ? 'history' : page;
   for (const name of ['compare', 'history', 'editor', 'settings']) {
@@ -780,6 +786,7 @@ function render() {
     view = compareView();
   }
   if (workspace.firstElementChild !== view) {
+    draftSlot.replaceChildren(...(page === 'editor' && writing ? [writing.controller.indicator] : []));
     workspace.replaceChildren(view);
     mountReading(view, page);
   }
@@ -883,7 +890,7 @@ async function resumeWorkspace() {
     }
   }
   if (!location.hash) {
-    const hash = previous?.hash ?? lastWritingHash ?? '#compare';
+    const hash = previous?.hash ?? lastWritingHash ?? '#editor';
     if (hash.startsWith('#editor/')) resumedEditor = hash;
     window.history.replaceState(null, '', hash);
   }

@@ -24,6 +24,13 @@ export function action(text, handler, { kind = 'secondary', symbol, disabled, ti
   }, symbol ? icon(symbol) : null, text);
 }
 
+// Compact toolbars can hide the visible label without losing the accessible name.
+export function tool(label, symbol, handler, kind = 'small') {
+  const button = action(h('span', {}, label), handler, { kind, symbol, title: label });
+  button.setAttribute('aria-label', label);
+  return button;
+}
+
 export function emptyState(symbol, title, message, control) {
   return h('div', { class: 'empty-state' },
     h('div', { class: 'empty-symbol' }, icon(symbol)),

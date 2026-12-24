@@ -17,18 +17,17 @@ NSGraphicsContext.saveGraphicsState()
 NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
 
 let tile = NSRect(x: 92, y: 92, width: 840, height: 840)
-NSColor(srgbRed: 0.066, green: 0.30, blue: 0.91, alpha: 1).setFill()
+NSGraphicsContext.saveGraphicsState()
+let shadow = NSShadow()
+shadow.shadowColor = NSColor.black.withAlphaComponent(0.2)
+shadow.shadowBlurRadius = 21
+shadow.shadowOffset = NSSize(width: 0, height: -10)
+shadow.set()
+NSColor(srgbRed: 0.98, green: 0.985, blue: 1, alpha: 1).setFill()
 NSBezierPath(roundedRect: tile, xRadius: 190, yRadius: 190).fill()
-let style = NSImage.SymbolConfiguration(pointSize: 426, weight: .regular)
-    .applying(NSImage.SymbolConfiguration(paletteColors: [.white]))
-let pages = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: nil)!
-    .withSymbolConfiguration(style)!
-let glyph = NSRect(
-    x: (CGFloat(size) - pages.size.width) / 2,
-    y: (CGFloat(size) - pages.size.height) / 2,
-    width: pages.size.width,
-    height: pages.size.height
-)
-pages.draw(in: glyph)
+NSGraphicsContext.restoreGraphicsState()
+let mark = NSImage(contentsOfFile: CommandLine.arguments[2])!
+NSGraphicsContext.current?.imageInterpolation = .high
+mark.draw(in: tile.insetBy(dx: 22, dy: 22))
 NSGraphicsContext.restoreGraphicsState()
 try bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: CommandLine.arguments[1]))

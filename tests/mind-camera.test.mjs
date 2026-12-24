@@ -45,13 +45,28 @@ function harness(t) {
   }
 
   return {
-    camera, classes, emit, normalMode: () => { reading = false; },
+    board, camera, classes, emit, normalMode: () => { reading = false; },
     wheel: (deltaY, options = {}) => emit('wheel', { clientX: 160, clientY: 140, deltaMode: 0, deltaX: 0, deltaY, ...options }),
     pointer: (type, options = {}) => emit(type,
       { clientX: 160, clientY: 140, pointerType: 'mouse', pointerId: 1, button: 0, ...options },
       type === 'pointerup' ? browser : board),
   };
 }
+
+test('resizing, hiding and reopening a map preserve the document point at the viewport centre', t => {
+  const { camera, board } = harness(t);
+  camera.resizeView();
+  camera.set({ x: -75, y: 12, zoom: 1.25 });
+  board.clientWidth = 0;
+  board.clientHeight = 0;
+  camera.resizeView();
+  assert.deepEqual(camera.view(), { x: -75, y: 12, zoom: 1.25 });
+  board.clientWidth = 400;
+  board.clientHeight = 520;
+  camera.resizeView();
+  camera.resizeView();
+  assert.deepEqual(camera.view(), { x: -175, y: 72, zoom: 1.25 });
+});
 
 test('vertical trackpad input zooms over reading text, while sideways scrolling still pans', (t) => {
   const { camera, wheel, normalMode } = harness(t);

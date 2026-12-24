@@ -1,6 +1,6 @@
 import { interpolateViewport, zoomAtPoint } from '../shared/lumen-camera.mjs';
 
-export function createMindCamera(board, { paint, onNodeDrag, isReading }) {
+export function createMindCamera(board, { paint, onNodeDrag, isReading, onResize }) {
   let view = { x: 0, y: 0, zoom: 1 };
   let frame;
   let animation;
@@ -206,11 +206,26 @@ export function createMindCamera(board, { paint, onNodeDrag, isReading }) {
     spaceDown = false;
     invalidate();
   }, { signal });
-  const resize = new ResizeObserver(invalidate);
+  // A hidden tab temporarily has a zero-sized board. Keep its last real centre.
+  let previousSize;
+  function resizeView() {
+    const next = size();
+    if (!next.width || !next.height) return;
+    if (previousSize && (previousSize.width !== next.width || previousSize.height !== next.height)) {
+      stop();
+      const dx = (next.width - previousSize.width) / 2;
+      const dy = (next.height - previousSize.height) / 2;
+      set({ ...view, x: view.x + dx, y: view.y + dy });
+      onResize?.(dx, dy);
+    }
+    previousSize = next;
+    invalidate();
+  }
+  const resize = new ResizeObserver(resizeView);
   resize.observe(board);
 
   return {
-    size, view: () => view, reducedMotion: () => reduceMotion.matches, set, stop, travel, zoom, invalidate,
+    size, view: () => view, reducedMotion: () => reduceMotion.matches, set, stop, travel, zoom, invalidate, resizeView,
     moving: () => Boolean(wheelIdle !== undefined || animation !== undefined || drag?.moved || gesture),
     destroy() {
       listeners.abort();

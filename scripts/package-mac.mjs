@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { access, cp, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
+import { access, cp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { packager } from '@electron/packager';
@@ -11,12 +11,14 @@ const bonjourHelper = resolve(root, 'build/native/textcompare-bonjour');
 await access(bonjourHelper);
 const work = resolve(root, 'build/mac');
 const stage = join(work, 'stage');
-const iconset = join(work, 'TextCompare.iconset');
+const iconset = join(work, 'Gaoxu.iconset');
 const png = join(work, 'app.png');
-const icns = join(work, 'TextCompare.icns');
+const icns = join(work, 'Gaoxu.icns');
+// Reusing the stage without clearing it also ships obsolete editor chunks and icons.
+await rm(stage, { recursive: true, force: true });
 await mkdir(stage, { recursive: true });
 await mkdir(iconset, { recursive: true });
-execFileSync('swift', [resolve(root, 'scripts/make-icon.swift'), png]);
+execFileSync('swift', [resolve(root, 'scripts/make-icon.swift'), png, resolve(root, 'scripts/brand-master.png')]);
 for (const side of [16, 32, 128, 256, 512]) {
   for (const scale of [1, 2]) {
     const size = String(side * scale);

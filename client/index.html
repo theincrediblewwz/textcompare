@@ -6,19 +6,21 @@
   <meta name="color-scheme" content="light">
   <meta name="style-nonce" content="__TEXTCOMPARE_STYLE_NONCE__">
   <meta name="theme-color" content="#f7f9fc">
-  <title>文本对比</title>
-  <link rel="icon" href="/assets/brand.svg" type="image/svg+xml">
+  <title>稿序</title>
+  <link rel="icon" href="/assets/brand.png" type="image/png">
+  <link rel="apple-touch-icon" href="/assets/brand.png">
   <link rel="stylesheet" href="/assets/styles.css">
   <script type="module" src="/assets/app.js"></script>
 </head>
 <body>
   <header class="app-header">
-    <a class="brand" href="#compare"><img src="/assets/brand.svg" alt="" width="27" height="27">文本对比</a>
+    <a class="brand" href="#editor" title="稿序 · 回到稿件" aria-label="稿序 · 回到稿件"><img src="/assets/brand.png" alt="" width="33" height="33" draggable="false"></a>
     <nav class="top-nav" aria-label="主导航">
-      <a id="nav-editor" href="#editor">编辑器</a>
-      <a id="nav-history" href="#history">版本历史</a>
-      <a id="nav-compare" href="#compare">单次对比</a>
-      <a id="nav-settings" href="#settings">设置</a>
+      <a id="nav-editor" href="#editor" title="编辑器" aria-label="编辑器"><img src="/assets/pencil-square.svg" alt=""></a>
+      <a id="nav-history" href="#history" title="版本历史" aria-label="版本历史"><img src="/assets/clock-history.svg" alt=""></a>
+      <a id="nav-compare" href="#compare" title="单次对比" aria-label="单次对比"><img src="/assets/copy.svg" alt=""></a>
+      <div id="draft-slot"></div>
+      <a id="nav-settings" href="#settings" title="设置" aria-label="设置"><img src="/assets/gear.svg" alt=""></a>
     </nav>
   </header>
   <main id="workspace"></main>
