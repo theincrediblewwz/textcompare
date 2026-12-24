@@ -43,6 +43,7 @@ const [bundle] = await Promise.all([
       'preview-worker': 'client/preview-worker.mjs',
     },
     bundle: true,
+    minify: true,
     format: 'esm',
     splitting: true,
     chunkNames: 'chunk-[hash]',

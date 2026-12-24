@@ -274,7 +274,7 @@ export function writingView(record, actions) {
     activeHeading = headingAtLine(structure.headings, activeLine);
     outline.update(structure);
     if (reveal) outline.reveal(activeHeading);
-    mindMap?.update(draft.text, structure, draft.name,
+    if (mode === 'map') mindMap.update(draft.text, structure, draft.name,
       selectMap ? activeHeading?.key ?? null : undefined, branchUndo.at(-1)?.after === draft.text);
   }
 
@@ -432,7 +432,7 @@ export function writingView(record, actions) {
       displayMode(next);
       if (next === 'split') {
         editor.requestMeasure();
-        livePreview.update(editor.state.doc, 0);
+        livePreview.update(editor.state.doc, true);
         syncDocument({ reveal: Boolean(jump) });
         const hidden = outline.currentFolds().find((item) => activeLine > item.afterLine && activeLine <= item.endLine);
         if (hidden) activeLine = hidden.line + 1;
@@ -447,6 +447,7 @@ export function writingView(record, actions) {
           else rich = parkedRich.editor;
           parkedRich = undefined;
           rich ??= module.createRichEditor(richPane, source, {
+            structure: structuredText === source ? structure : undefined,
             onInput: () => { actions.changed(); scheduleSync(); },
             onHeadingLevel: chooseHeadingLevel,
             onToggleHeading: (key) => {
@@ -506,7 +507,7 @@ export function writingView(record, actions) {
       richPane.replaceChildren();
       displayMode('split');
       editor.requestMeasure();
-      livePreview.update(editor.state.doc, 0);
+      livePreview.update(editor.state.doc, true);
       restoreSplit();
       tracking = true;
       actions.progress();
@@ -840,7 +841,7 @@ export function writingView(record, actions) {
         void changeMode(savedMode);
         return;
       }
-      livePreview.update(editor.state.doc, 0);
+      livePreview.update(editor.state.doc, true);
       restoreSplit();
       tracking = true;
     },

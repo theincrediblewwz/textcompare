@@ -2,7 +2,7 @@ import { action, h } from './ui.mjs';
 
 export function formulaEditor(parent, typeset) {
   let editing;
-  let updateTimer;
+  let rendering = false;
   let revision = 0;
   const input = h('textarea', { id: 'formula-source', rows: 5, spellcheck: 'false' });
   const preview = h('div', { class: 'formula-dialog-preview', 'aria-label': '公式预览', role: 'status' });
@@ -23,16 +23,24 @@ export function formulaEditor(parent, typeset) {
   );
   parent.append(dialog);
 
-  function updatePreview() {
-    const next = ++revision;
-    clearTimeout(updateTimer);
-    updateTimer = setTimeout(async () => {
-      const latex = input.value.trim();
-      const html = latex ? await typeset(latex, editing?.display ?? false) : '';
-      if (next !== revision || !dialog.open) return;
-      if (html) preview.innerHTML = html;
-      else preview.textContent = latex || '输入 LaTeX 后预览公式。';
-    }, 50);
+  async function updatePreview() {
+    revision++;
+    if (rendering) return;
+    rendering = true;
+    try {
+      // If another edit arrives during typesetting, skip directly to the latest value.
+      while (dialog.open) {
+        const next = revision;
+        const latex = input.value.trim();
+        const html = latex ? await typeset(latex, editing.display) : '';
+        if (!dialog.open || next !== revision) continue;
+        if (html) preview.innerHTML = html;
+        else preview.textContent = latex || '输入 LaTeX 后预览公式。';
+        break;
+      }
+    } finally {
+      rendering = false;
+    }
   }
 
   function submit(event) {
@@ -70,8 +78,8 @@ export function formulaEditor(parent, typeset) {
     }
   });
   dialog.addEventListener('close', () => {
+    if (dialog.open) return;
     revision++;
-    clearTimeout(updateTimer);
     preview.replaceChildren();
     editing = undefined;
   });
@@ -135,7 +143,7 @@ export function formulaEditor(parent, typeset) {
     insert: (apply) => open('', true, apply, true),
     views: { math_inline: nodeView(false), math_block: nodeView(true) },
     destroy() {
-      clearTimeout(updateTimer);
+      revision++;
       if (dialog.open) dialog.close();
       dialog.remove();
     },

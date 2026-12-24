@@ -66,7 +66,7 @@ export function createWritingPreview(pane, onError) {
   let preferRender = false;
   let active = true;
   let failed = false;
-  let timer;
+  let submittedDoc;
   let frame;
   let formulaBatch = [];
   let formulaId = 0;
@@ -85,7 +85,8 @@ export function createWritingPreview(pane, onError) {
         if (entry.renderedId !== undefined) leaving.add(entry);
       }
     }
-    requestFrame();
+    if (active && !failed && !inFlight && !pendingDocument) renderNearest();
+    if (leaving.size || pendingDocument) requestFrame();
   }, { root: pane, rootMargin: '380px 0px' });
 
   function requestFrame() {
@@ -95,6 +96,7 @@ export function createWritingPreview(pane, onError) {
   function sendDocument() {
     const { revision, doc } = pendingDocument;
     pendingDocument = undefined;
+    submittedDoc = doc;
     inFlight = true;
     preferRender = false;
     worker.postMessage({ type: 'document', revision, text: doc.toString() });
@@ -117,14 +119,18 @@ export function createWritingPreview(pane, onError) {
       }
     }
     if (inFlight) return;
-    const documentReady = pendingDocument && timer === undefined;
-    if (documentReady && !preferRender) return sendDocument();
+    if (pendingDocument && !preferRender) return sendDocument();
+    renderNearest();
+    if (!inFlight && pendingDocument) sendDocument();
+  }
 
-    const viewport = pane.getBoundingClientRect();
+  function renderNearest() {
+    let viewport;
     let next;
     let nearest = Infinity;
     for (const entry of nearby) {
       if (entry.renderedId === entry.id || entry.failed) continue;
+      viewport ??= pane.getBoundingClientRect();
       const box = entry.node.getBoundingClientRect();
       let distance = Math.max(0, box.top - viewport.top);
       if (box.bottom <= viewport.top) distance = viewport.height + viewport.top - box.bottom;
@@ -136,8 +142,6 @@ export function createWritingPreview(pane, onError) {
       inFlight = true;
       preferRender = false;
       worker.postMessage({ type: 'render', revision: layoutRevision, index: next.index });
-    } else if (documentReady) {
-      sendDocument();
     }
   }
 
@@ -265,6 +269,9 @@ export function createWritingPreview(pane, onError) {
         preferRender = true;
         applyLayout(data.layout);
         restorePosition();
+        // A changed block is already observed. Start its render immediately,
+        // without waiting a second frame for its unchanged neighbours.
+        renderNearest();
       } else if (data.type === 'chunk' && data.revision === layoutRevision) {
         const entry = entries[data.index];
         if (nearby.has(entry)) {
@@ -328,24 +335,20 @@ export function createWritingPreview(pane, onError) {
         formulaBatch.push({ id, latex, display });
       });
     },
-    update(doc, delay = 60) {
+    update(doc, immediate = false) {
       active = true;
-      pendingDocument = { revision: ++revision, doc };
-      if (delay === 0) {
-        clearTimeout(timer);
-        timer = undefined;
+      if (failed) return;
+      if (doc === submittedDoc && layoutRevision === revision) {
         requestFrame();
-      } else if (timer === undefined) {
-        timer = setTimeout(() => {
-          timer = undefined;
-          requestFrame();
-        }, delay);
+        return;
       }
+      // Coalesce same-frame edits and keep a single worker request in flight.
+      pendingDocument = { revision: ++revision, doc };
+      if (immediate && !inFlight) sendDocument();
+      else requestFrame();
     },
     pause() {
       active = false;
-      clearTimeout(timer);
-      timer = undefined;
       pendingDocument = undefined;
     },
     destroy() {

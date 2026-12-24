@@ -30,6 +30,16 @@ export function createMindCamera(board, { paint, onNodeDrag, isReading, onResize
     invalidate();
   }
 
+  // New content measured above the reader must move the gesture origin too.
+  // Otherwise the next pointermove would snap back to the original estimate.
+  function shiftContent(deltaY) {
+    if (!deltaY || animation !== undefined) return;
+    const shift = point => ({ ...point, y: point.y - deltaY * point.zoom });
+    if (drag) drag.view = shift(drag.view);
+    if (gesture) gesture.view = shift(gesture.view);
+    set(shift(view));
+  }
+
   function stop() {
     cancelAnimationFrame(animation);
     animation = undefined;
@@ -225,7 +235,7 @@ export function createMindCamera(board, { paint, onNodeDrag, isReading, onResize
   resize.observe(board);
 
   return {
-    size, view: () => view, reducedMotion: () => reduceMotion.matches, set, stop, travel, zoom, invalidate, resizeView,
+    size, view: () => view, reducedMotion: () => reduceMotion.matches, set, stop, travel, zoom, invalidate, resizeView, shiftContent,
     moving: () => Boolean(wheelIdle !== undefined || animation !== undefined || drag?.moved || gesture),
     destroy() {
       listeners.abort();

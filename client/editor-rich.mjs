@@ -12,8 +12,9 @@ import { atViewportTop, scrollOffset, topBlock } from './reading-progress.mjs';
 import { richToolbar } from './rich-toolbar.mjs';
 import { h } from './ui.mjs';
 
-export function createRichEditor(parent, source, { onInput, onPosition, onToggleHeading, onHeadingLevel, typeset, renderBody }) {
-  const structure = markdownStructure(source);
+export function createRichEditor(parent, source, {
+  onInput, onPosition, onToggleHeading, onHeadingLevel, typeset, renderBody, structure = markdownStructure(source),
+}) {
   const editorSections = richSections(source, structure);
   const formula = formulaEditor(parent, typeset);
   const heading = richSchema.nodes.heading;

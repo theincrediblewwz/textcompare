@@ -57,6 +57,9 @@ export function createMindBody(element, state, { request, firstHeight, observe, 
         positionParts();
         changed();
       }
+      // The layout contains only estimates. Fetch the first visible part now
+      // so a newly opened card does not spend another frame empty.
+      if (state.planId && stillVisible()) await next(top, bottom, center)?.(stillVisible);
     };
 
     const { tops } = state;
@@ -92,17 +95,13 @@ export function createMindBody(element, state, { request, firstHeight, observe, 
     };
   }
 
-  function measure(reference) {
-    let overflow = 0;
+  function measureHeight(reference) {
     let changedHeight = false;
     const indexAtReference = reference === undefined || !state.tops ? null : partAt(state.tops, reference);
     const before = state.tops?.[indexAtReference] ?? 0;
     for (const [index, part] of rendered) {
-      overflow = Math.max(overflow, part.scrollWidth - part.clientWidth);
-      for (const block of part.querySelectorAll('.katex-display, pre')) {
-        overflow = Math.max(overflow, block.scrollWidth - block.clientWidth);
-      }
-      const actual = Math.max(1, part.offsetHeight);
+      const actual = part.offsetHeight;
+      if (!actual) continue;
       if (state.heights[index] === actual) continue;
       state.heights[index] = actual;
       changedHeight = true;
@@ -111,12 +110,23 @@ export function createMindBody(element, state, { request, firstHeight, observe, 
       state.tops = offsets(state.heights);
       positionParts();
     }
-    return { overflow, shift: (state.tops?.[indexAtReference] ?? 0) - before };
+    return (state.tops?.[indexAtReference] ?? 0) - before;
+  }
+
+  function measure(reference) {
+    let overflow = 0;
+    for (const part of rendered.values()) {
+      overflow = Math.max(overflow, part.scrollWidth - part.clientWidth);
+      for (const block of part.querySelectorAll('.katex-display, pre')) {
+        overflow = Math.max(overflow, block.scrollWidth - block.clientWidth);
+      }
+    }
+    return { overflow, shift: measureHeight(reference) };
   }
 
   positionParts();
   return {
-    element, next, measure, height,
+    element, next, measure, measureHeight, height,
     destroy() {
       removed = true;
       for (const [index, node] of rendered) drop(index, node);

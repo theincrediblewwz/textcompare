@@ -58,7 +58,7 @@ let comparisonId;
 let comparePosition = {};
 let reportPosition = {};
 
-const worker = new Worker('/assets/compare-worker.js', { type: 'module' });
+let comparisonWorker;
 
 function route(hash = location.hash) {
   const [page, id, number] = hash.slice(1).split('/');
@@ -78,13 +78,25 @@ function refreshComparison(paint = true) {
   const id = ++comparisonRequest;
   comparison = null;
   pending = Boolean(files.older && files.newer);
-  if (pending) worker.postMessage({ id, older: files.older, newer: files.newer });
+  if (pending) {
+    if (!comparisonWorker) {
+      comparisonWorker = new Worker('/assets/compare-worker.js', { type: 'module' });
+      comparisonWorker.addEventListener('message', receiveComparison);
+      comparisonWorker.addEventListener('error', () => {
+        comparisonWorker.terminate();
+        comparisonWorker = undefined;
+        pending = false;
+        announceError('暂时无法启动对比引擎。请重新打开页面再试。');
+      });
+    }
+    comparisonWorker.postMessage({ id, older: files.older, newer: files.newer });
+  }
   if (paint) render();
 }
 
 const versionLabel = ({ title, number }) => `${title} · v${number}`;
 
-worker.addEventListener('message', ({ data }) => {
+function receiveComparison({ data }) {
   if (data.id !== comparisonRequest) return;
   pending = false;
   comparison = data.comparison;
@@ -97,11 +109,7 @@ worker.addEventListener('message', ({ data }) => {
     showStatus(counts(comparison.report));
   }
   if (route().page === 'compare' || route().page === 'report') render();
-});
-worker.addEventListener('error', () => {
-  pending = false;
-  announceError('暂时无法启动对比引擎。请重新打开页面再试。');
-});
+}
 
 function setCompareFile(slot, document) {
   files[slot] = document;

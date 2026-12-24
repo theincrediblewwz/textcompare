@@ -1,7 +1,7 @@
 {
   "name": "textcompare",
   "productName": "稿序",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "private": true,
   "type": "module",
   "main": "desktop/main.mjs",
@@ -13,6 +13,7 @@
     "web": "npm run build && node server/cli.mjs",
     "start": "npm run build && electron .",
     "package:mac": "npm run build && node scripts/package-mac.mjs",
+    "bench:render": "npm run build && node scripts/benchmark-render.cjs",
     "test": "node --test tests/*.test.mjs"
   },
   "dependencies": {

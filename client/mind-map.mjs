@@ -160,9 +160,25 @@ export function createMindMap({ onSelect, onEdit, onDelete, onUndo, onProgress, 
   });
 
   const resize = new ResizeObserver((entries) => {
+    const changedBodies = new Set();
     for (const { target } of entries) {
       const entry = sizeTargets.get(target);
-      if (entry) scheduleMeasure(entry);
+      if (!entry || !entry.card.isConnected) continue;
+      scheduleMeasure(entry);
+      if (entry.body && target !== entry.head && camera.moving()) changedBodies.add(entry);
+    }
+    // A new formula can be much taller than its placeholder. Correct only the
+    // visible parts before paint, without recomputing the entire moving tree.
+    if (changedBodies.size) {
+      const view = camera.view();
+      const center = (camera.size().height / 2 - view.y) / view.zoom;
+      const fixed = anchor(boxes);
+      for (const entry of changedBodies) {
+        const top = entry.placed.y + entry.headHeight;
+        const reference = entry.key === fixed && top * view.zoom + view.y < 0 && center < top + entry.body.height()
+          ? center - top : undefined;
+        camera.shiftContent(entry.body.measureHeight(reference));
+      }
     }
   });
 
@@ -284,9 +300,14 @@ export function createMindMap({ onSelect, onEdit, onDelete, onUndo, onProgress, 
       if (visible || found?.card.contains(document.activeElement)) {
         const entry = found ?? mount(node);
         placeCard(entry, node, box);
-        if (visible && readableZoom && !moving && !previewPending) {
-          const distance = Math.max(0, box.y * view.zoom + view.y - size.height / 2,
+        // Keep the centre readable during a continuous scroll. Work is bounded
+        // to one part at a time, with layout of the tree deferred.
+        if (visible && readableZoom && !previewPending) {
+          const dx = Math.max(0, box.x * view.zoom + view.x - size.width / 2,
+            size.width / 2 - ((box.x + box.w) * view.zoom + view.x));
+          const dy = Math.max(0, box.y * view.zoom + view.y - size.height / 2,
             size.height / 2 - ((box.y + box.h) * view.zoom + view.y));
+          const distance = dx * dx + dy * dy;
           const request = nextPreview(entry, box, view, size);
           if (request && distance < nearest) {
             nearest = distance;
@@ -314,7 +335,7 @@ export function createMindMap({ onSelect, onEdit, onDelete, onUndo, onProgress, 
     if (next) {
       const { entry, request } = next;
       previewPending = true;
-      void request(() => entry.card.isConnected && readableZoom && !camera.moving() && Boolean(board.clientWidth)).finally(() => {
+      void request(() => entry.card.isConnected && readableZoom && Boolean(board.clientWidth)).finally(() => {
         previewPending = false;
         camera.invalidate();
       });
@@ -422,24 +443,26 @@ export function createMindMap({ onSelect, onEdit, onDelete, onUndo, onProgress, 
     };
     if (!details || !entry.body) return;
     const bodyTop = box.y + entry.headHeight;
-    const top = (-view.y - 130) / view.zoom - bodyTop;
-    const bottom = (size.height - view.y + 130) / view.zoom - bodyTop;
+    const top = (-view.y - 300) / view.zoom - bodyTop;
+    const bottom = (size.height - view.y + 300) / view.zoom - bodyTop;
     if (bottom < 0) return;
     return entry.body.next(top, bottom, (top + bottom) / 2);
   }
 
   function placeCard(entry, node, box) {
-    const transform = `translate(${box.x}px, ${box.y}px)`;
-    const width = `${box.w}px`, height = `${box.h}px`;
-    if (entry.card.style.transform !== transform) entry.card.style.transform = transform;
-    if (entry.card.style.width !== width) entry.card.style.width = width;
-    if (entry.card.style.height !== height) entry.card.style.height = height;
+    // The parent transform already moves every card. Compare numeric values
+    // rather than the browser's rounded CSS strings on each camera frame.
+    const previous = entry.placed;
+    if (previous?.x !== box.x || previous?.y !== box.y) entry.card.style.transform = `translate(${box.x}px, ${box.y}px)`;
+    if (previous?.w !== box.w) entry.card.style.width = `${box.w}px`;
+    if (previous?.h !== box.h) entry.card.style.height = `${box.h}px`;
+    entry.placed = box;
     // Measure the body at its destination width even while the outside of the card is moving.
     const inside = `${node.w - cardBorder}px`;
     if (entry.head.style.width !== inside) entry.head.style.width = inside;
     if (node.body) {
       if (!entry.card.classList.contains('has-body')) entry.card.classList.add('has-body');
-      if (readableZoom && !entry.body && !camera.moving()) mountBody(entry, node);
+      if (readableZoom && !entry.body) mountBody(entry, node);
       if (!readableZoom) removeBody(entry);
     } else if (!movement) {
       removeBody(entry);

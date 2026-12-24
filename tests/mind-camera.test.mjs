@@ -68,6 +68,29 @@ test('resizing, hiding and reopening a map preserve the document point at the vi
   assert.deepEqual(camera.view(), { x: -175, y: 72, zoom: 1.25 });
 });
 
+test('adjusting a formula above the viewport keeps an ongoing pan anchored', t => {
+  const { camera, pointer } = harness(t);
+  camera.set({ x: 5, y: 10, zoom: 1.5 });
+  pointer('pointerdown');
+  pointer('pointermove', { clientY: 180 });
+  camera.shiftContent(20);
+  assert.equal(camera.view().y, 20);
+  pointer('pointermove', { clientY: 190 });
+  assert.deepEqual(camera.view(), { x: 5, y: 30, zoom: 1.5 });
+  pointer('pointerup');
+});
+
+test('adjusting content during magnification preserves its anchor at the next scale', t => {
+  const { camera, emit } = harness(t);
+  emit('gesturestart', {});
+  emit('gesturechange', { scale: 1.5 });
+  camera.shiftContent(24);
+  assert.equal(camera.view().y, -136);
+  emit('gesturechange', { scale: 2 });
+  assert.equal(camera.view().y, -248);
+  emit('gestureend', {});
+});
+
 test('vertical trackpad input zooms over reading text, while sideways scrolling still pans', (t) => {
   const { camera, wheel, normalMode } = harness(t);
   assert.ok(wheel(-80).defaultPrevented);
